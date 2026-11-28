@@ -1,5 +1,7 @@
 """Typed request and response models for the implemented confusion flow."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -27,10 +29,22 @@ class CitationResponse(BaseModel):
     excerpt: str
 
 
+class LearningRecommendation(BaseModel):
+    concept_id: str | None
+    concept_name: str
+    reason: str
+    in_course_graph: bool
+    has_lecture_material: bool
+    slide_ids: list[int]
+    is_additional_material: bool
+
+
 class InterventionResponse(BaseModel):
     grounded_status: str
     explanation_md: str
     citations: list[CitationResponse]
+    explanation_source: Literal["lecture_grounded", "additional_ai", "unavailable"]
+    learning_recommendations: list[LearningRecommendation] = Field(default_factory=list)
 
 
 class ConfusionResponse(BaseModel):

@@ -88,6 +88,8 @@ For each concept:
 - A slide that merely mentions a non-prerequisite highlighted concept establishes relevance but does not expand citation scope.
 - Deterministic retrieval; no vector database.
 - Retrieve at most three relevant slides for a bridge explanation.
+- When `highlighted_term` is supplied, identify direct-support slide excerpts separately from prerequisite-focus context. Direct-support excerpts must substantively contain the selected term or the meaningful terms in a custom question; incidental token overlap is insufficient.
+- A prerequisite-focus slide may inform diagnosis and recommendations, but it must not be used as evidence that the highlighted term itself is explained. For a highlighted-term/question request, the explanation provider and lecture citations use only direct-support excerpts. Prerequisite recommendations remain separate.
 - Grounded citations must point to real seeded slide IDs and should be verifiable against returned/seeded content.
 - If highlighted text is supplied, retrieval must evaluate whether it is actually supported by retrieved content. If no adequate evidence exists, return `no_matching_material`, empty citations, and a clear explanation that the supplied module materials do not substantiate the request.
 - AI provider abstraction is optional for the MVP, and must support a deterministic fallback. The fallback must use the same evidence rules.
@@ -170,6 +172,7 @@ Request:
   "highlighted_term": "CDF"
 }
 ```
+`highlighted_term` may contain text selected from the slide or an editable custom term/question. The request shape is unchanged; a custom question is still sent through this existing field. Diagnosis continues to recognize concepts only by the existing exact seeded-name/ID/alias rules; custom question text does not create or alter graph relationships.
 
 Response:
 ```json
@@ -189,11 +192,19 @@ Response:
     "explanation_md": "...",
     "citations": [
       { "slide_id": 3, "slide_number": 3, "title": "...", "excerpt": "..." }
-    ]
+    ],
+    "explanation_source": "lecture_grounded",
+    "learning_recommendations": []
   }
 }
 ```
-Grounded status values: `grounded` or `no_matching_material`. When no evidence is sufficient, citations must be empty and the explanation must state the limitation. `diagnosis.type` can be `prerequisite_gap`, `current_topic_support`, `highlighted_concept_support`, or `no_prerequisite_gap`. Existing diagnosis fields remain; the fields shown above are additive. `focus_concept_id` remains the diagnosis focus and peer-support target.
+`grounded_status` values remain `grounded` or `no_matching_material` and describe whether the supplied lecture material supports the explanation. `explanation_source` is one of `lecture_grounded`, `additional_ai`, or `unavailable`. Existing lecture-grounded explanations use `lecture_grounded`; responses with no matching lecture material currently use `unavailable`.
+
+A future supplemental AI explanation may use `grounded_status: "no_matching_material"` with `explanation_source: "additional_ai"`. Such an explanation must be clearly labelled as additional AI-generated material, must not imply that it appears in the lecture notes, and must return no lecture citations. An unavailable response must not invent citations or unsupported facts and must state that no reliable explanation is available.
+
+`learning_recommendations` is currently an empty array. When populated in a later task, each item contains `concept_id` (nullable), `concept_name`, `reason`, `in_course_graph`, `has_lecture_material`, `slide_ids` (verified slide IDs only), and `is_additional_material`. These fields do not change diagnosis, mastery, unlocks, XP, or other progression state.
+
+When no lecture evidence is sufficient, citations must be empty and the response must state that the supplied material does not substantiate the request, including when a future supplemental explanation is provided. `diagnosis.type` can be `prerequisite_gap`, `current_topic_support`, `highlighted_concept_support`, or `no_prerequisite_gap`. Existing request fields, diagnosis fields, citations, and `grounded_status` remain unchanged; the new intervention fields are additive. `focus_concept_id` remains the diagnosis focus and peer-support target.
 
 ### Confusion pulse
 `GET /api/confusion/pulse`
