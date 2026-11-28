@@ -1,0 +1,278 @@
+export type UserRole = "student" | "lecturer";
+
+export type ConceptState = "locked" | "unlocked" | "mastered";
+
+export type DiagnosisType =
+  | "prerequisite_gap"
+  | "current_topic_support"
+  | "highlighted_concept_support"
+  | "no_prerequisite_gap";
+
+export type HighlightRelationship =
+  | "not_provided"
+  | "unrecognized"
+  | "ambiguous"
+  | "unrelated"
+  | "same_topic"
+  | "prerequisite"
+  | "mentioned_non_prerequisite";
+
+export interface HealthResponse {
+  status: string;
+  llm_provider: string;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  role: UserRole;
+  xp: number;
+  mentor_opt_in: boolean;
+  is_available: boolean;
+}
+
+export interface MentorPreferencesRequest {
+  mentor_opt_in: boolean;
+  is_available: boolean;
+}
+
+export interface MentorPreferencesResponse {
+  user_id: string;
+  mentor_opt_in: boolean;
+  is_available: boolean;
+}
+
+export interface Slide {
+  id: number;
+  slide_number: number;
+  concept_id: string;
+  title: string;
+  content_md: string;
+  key_terms: string[];
+}
+
+export interface GraphNode {
+  id: string;
+  title: string;
+  summary: string;
+  xp_reward: number;
+  tree_x: number;
+  tree_y: number;
+  mastery: number | null;
+  state: ConceptState;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+}
+
+export interface ConceptGraphResponse {
+  threshold: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface StudentConceptProgress {
+  concept_id: string;
+  mastery: number | null;
+  state: ConceptState;
+}
+
+export interface StudentBadge {
+  badge_id: string;
+  awarded_at: string;
+}
+
+export interface StudentProgressResponse {
+  user_id: string;
+  total_xp: number;
+  mastered_concepts: string[];
+  unlocked_concepts: string[];
+  locked_concepts: string[];
+  concepts: StudentConceptProgress[];
+  badges: StudentBadge[];
+}
+
+export interface ConfusionRequest {
+  user_id: string;
+  slide_id?: number | null;
+  concept_id?: string | null;
+  highlighted_term?: string | null;
+}
+
+export interface DiagnosisResponse {
+  type: DiagnosisType;
+  focus_concept_id: string;
+  unmet_prerequisite_ids: string[];
+  topic_concept_id: string;
+  recognized_highlighted_concept_id: string | null;
+  investigated_concept_id: string;
+  highlight_relationship: HighlightRelationship;
+}
+
+export interface CitationResponse {
+  slide_id: number;
+  slide_number: number;
+  title: string;
+  excerpt: string;
+}
+
+export interface InterventionResponse {
+  grounded_status: "grounded" | "no_matching_material";
+  explanation_md: string;
+  citations: CitationResponse[];
+}
+
+export interface ConfusionResponse {
+  event_id: number;
+  diagnosis: DiagnosisResponse;
+  intervention: InterventionResponse;
+}
+
+export interface SlidePulseCount {
+  slide_id: number;
+  count: number;
+}
+
+export interface ConceptPulseCount {
+  concept_id: string;
+  count: number;
+}
+
+export interface ConfusionPulseResponse {
+  total_events: number;
+  by_slide: SlidePulseCount[];
+  by_concept: ConceptPulseCount[];
+}
+
+export interface DashboardSlideItem {
+  slide_id: number;
+  slide_number: number;
+  title: string;
+  concept_id: string;
+  count: number;
+}
+
+export interface DashboardConceptItem {
+  concept_id: string;
+  title: string;
+  total_count: number;
+  prerequisite_gap_count: number;
+  current_topic_count: number;
+  highlighted_concept_support_count: number;
+}
+
+export interface DashboardTopTerm {
+  term: string;
+  count: number;
+}
+
+export interface DashboardCohortMasteryItem {
+  concept_id: string;
+  title: string;
+  avg_mastery: number;
+  mastered_count: number;
+}
+
+export interface DashboardSummaryResponse {
+  total_events: number;
+  by_slide: DashboardSlideItem[];
+  by_concept: DashboardConceptItem[];
+  top_terms: DashboardTopTerm[];
+  cohort_mastery: DashboardCohortMasteryItem[];
+}
+
+export interface PeerMatchDiagnosis {
+  type: DiagnosisType;
+  focus_concept_id: string;
+  topic_concept_id?: string;
+  recognized_highlighted_concept_id?: string | null;
+  investigated_concept_id?: string;
+  highlight_relationship?: HighlightRelationship;
+}
+
+export interface PeerMatchItem {
+  user_id: string;
+  name: string;
+  xp: number;
+  mastery_by_concept: Record<string, number>;
+  reason: string;
+  current_mentoring_load: number;
+  mentoring_capacity: number;
+}
+
+export interface PeerMatchResponse {
+  diagnosis: PeerMatchDiagnosis;
+  required_concepts: string[];
+  matches: PeerMatchItem[];
+}
+
+export interface PeerHelpRequest {
+  user_id: string;
+  mentor_id: string;
+  concept_id: string;
+  slide_id?: number | null;
+  highlighted_term?: string | null;
+}
+
+export interface PeerHelpStartResponse {
+  intervention_id: number;
+  status: string;
+  mentor_id: string;
+  focus_concept_id: string;
+}
+
+export interface PeerHelpCompleteResponse {
+  intervention_id: number;
+  status: string;
+  successful: boolean;
+  learner_xp_earned: number;
+  mentor_xp_earned: number;
+  mentor_badge_awarded: boolean;
+}
+
+export interface AssessmentQuestion {
+  id: number;
+  concept_id: string;
+  question: string;
+  options: string[];
+}
+
+export interface AssessmentAnswer {
+  assessment_id: number;
+  selected_index: number;
+}
+
+export interface AssessmentSubmission {
+  user_id: string;
+  concept_id: string;
+  answers: AssessmentAnswer[];
+}
+
+export interface AssessmentResultItem {
+  assessment_id: number;
+  correct: boolean;
+}
+
+export interface AssessmentSubmitResponse {
+  score: number;
+  correct_count: number;
+  question_count: number;
+  previous_mastery: number;
+  new_mastery: number;
+  mastered: boolean;
+  xp_earned: number;
+  total_xp: number;
+  newly_unlocked_concepts: string[];
+  results: AssessmentResultItem[];
+}
+
+export interface SimulateConfusionResponse {
+  added_events: number;
+  pulse: ConfusionPulseResponse;
+}
+
+export interface ResetDemoResponse {
+  status: string;
+}
