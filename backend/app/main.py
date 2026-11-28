@@ -18,11 +18,17 @@ from app.routers.modules import router as modules_router
 from app.routers.demo import router as demo_router
 from app.services.assessment_service import AssessmentService, ProgressService
 from app.services.confusion_service import ConfusionService
+from app.services.llm_service import BridgeExplanationService, BridgeProvider, configured_bridge_provider
 from app.services.peer_matching import PeerMatchingService
 
 
-def create_app(database_path: str | Path = DATABASE_PATH) -> FastAPI:
-    service = ConfusionService(database_path)
+def create_app(
+    database_path: str | Path = DATABASE_PATH,
+    bridge_provider: BridgeProvider | None = None,
+) -> FastAPI:
+    provider = bridge_provider or configured_bridge_provider()
+    bridge = BridgeExplanationService(provider=provider)
+    service = ConfusionService(database_path, bridge=bridge)
     assessment_service = AssessmentService(database_path, service.graph)
     peer_matching_service = PeerMatchingService(database_path, service.graph)
     progress_service = ProgressService(database_path, service.graph)

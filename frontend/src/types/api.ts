@@ -118,10 +118,22 @@ export interface CitationResponse {
   excerpt: string;
 }
 
+export interface LearningRecommendation {
+  concept_id: string | null;
+  concept_name: string;
+  reason: string;
+  in_course_graph: boolean;
+  has_lecture_material: boolean;
+  slide_ids: number[];
+  is_additional_material: boolean;
+}
+
 export interface InterventionResponse {
   grounded_status: "grounded" | "no_matching_material";
   explanation_md: string;
   citations: CitationResponse[];
+  explanation_source: "lecture_grounded" | "additional_ai" | "unavailable";
+  learning_recommendations: LearningRecommendation[];
 }
 
 export interface ConfusionResponse {
