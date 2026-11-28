@@ -13,7 +13,7 @@ from app.db import connect, initialize_database
 from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO_USERS, SLIDES
 from app.services.concept_recognition import ConceptRecognizer
 from app.services.graph_service import ConceptGraph, build_concept_graph
-from app.services.llm_service import BridgeExplanationService, StudentKnowledgeContext
+from app.services.llm_service import BridgeExplanationService
 
 
 class ConfusionService:
@@ -279,80 +279,6 @@ class ConfusionService:
             "unmet_prerequisite_ids": [],
         }
 
-    def _knowledge_context_from_connection(
-        self,
-        connection: Any,
-        user_id: str,
-        diagnosis: dict[str, Any],
-        highlighted_term: str | None,
-        slide_concept_id: str,
-    ) -> StudentKnowledgeContext:
-        rows = connection.execute(
-            """SELECT concept_id, score FROM student_mastery
-               WHERE user_id = ? AND evidence_source = 'assessment'""",
-            (user_id,),
-        ).fetchall()
-        assessed = {str(row["concept_id"]): float(row["score"]) for row in rows}
-        mastered = tuple(
-            (concept_id, str(self.graph.graph.nodes[concept_id].get("title", concept_id)))
-            for concept_id in self.graph.graph.nodes
-            if assessed.get(concept_id, 0.0) >= MASTERY_THRESHOLD
-        )
-        unmet = tuple(
-            (concept_id, str(self.graph.graph.nodes[concept_id].get("title", concept_id)))
-            for concept_id in diagnosis["unmet_prerequisite_ids"]
-            if concept_id in self.graph.graph
-        )
-        return StudentKnowledgeContext(
-            mastered_concepts=mastered,
-            unmet_prerequisites=unmet,
-            highlighted_term=highlighted_term,
-            slide_concept_id=slide_concept_id,
-        )
-
-    def _learning_recommendations(self, diagnosis: dict[str, Any]) -> list[dict[str, Any]]:
-        target_id = str(diagnosis["investigated_concept_id"])
-        target_title = str(self.graph.graph.nodes[target_id].get("title", target_id))
-        unmet_ids = set(diagnosis["unmet_prerequisite_ids"])
-        recommendation_ids = [
-            concept_id
-            for concept_id in self.graph.prerequisite_ancestors(target_id)
-            if concept_id in unmet_ids
-        ]
-
-        if (
-            not recommendation_ids
-            and diagnosis["type"] in {"current_topic_support", "highlighted_concept_support"}
-            and diagnosis["focus_concept_id"] == target_id
-        ):
-            recommendation_ids.append(target_id)
-
-        recommendations: list[dict[str, Any]] = []
-        for concept_id in recommendation_ids:
-            concept_title = str(self.graph.graph.nodes[concept_id].get("title", concept_id))
-            slide_ids = sorted(
-                slide_id
-                for slide_id, slide in self._slides_by_id.items()
-                if slide["concept_id"] == concept_id
-            )
-            if concept_id in unmet_ids:
-                reason = (
-                    f"{concept_title} is an unmet prerequisite of {target_title}; "
-                    "review it before continuing with that concept."
-                )
-            else:
-                reason = "This is the concept identified for support by the current diagnosis."
-            recommendations.append({
-                "concept_id": concept_id,
-                "concept_name": concept_title,
-                "reason": reason,
-                "in_course_graph": True,
-                "has_lecture_material": bool(slide_ids),
-                "slide_ids": slide_ids,
-                "is_additional_material": False,
-            })
-        return recommendations
-
     def submit(
         self,
         user_id: str,
@@ -378,13 +304,6 @@ class ConfusionService:
             diagnosis = self._diagnose_context_from_connection(
                 connection, user_id, concept_id, highlighted_term, slide_id
             )
-            knowledge_context = self._knowledge_context_from_connection(
-                connection,
-                user_id,
-                diagnosis,
-                highlighted_term,
-                concept_id,
-            )
             cursor = connection.execute(
                 """INSERT INTO confusion_events
                    (user_id, slide_id, concept_id, highlighted_term, diagnosis_type,
@@ -397,17 +316,18 @@ class ConfusionService:
             )
             event_id = int(cursor.lastrowid)
 
+        recognized_highlight = diagnosis["recognized_highlighted_concept_id"]
         investigated_concept = diagnosis["investigated_concept_id"]
-        recommendations = self._learning_recommendations(diagnosis)
+        bridge_query = highlighted_term
+        if recognized_highlight is not None and investigated_concept != recognized_highlight:
+            bridge_query = None
         intervention = self.bridge.explain(
             student_id=user_id,
             target_concept_id=investigated_concept,
-            highlighted_term=highlighted_term,
+            highlighted_term=bridge_query,
             focus_concept_id=diagnosis["focus_concept_id"],
             original_topic_concept_id=concept_id,
             highlight_relationship=diagnosis["highlight_relationship"],
-            knowledge_context=knowledge_context,
-            learning_recommendations=recommendations,
         )
         return {"event_id": event_id, "diagnosis": diagnosis, "intervention": intervention}
 

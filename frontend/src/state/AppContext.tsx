@@ -4,16 +4,12 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { apiClient, ApiError } from "../api/client";
 import type {
   HealthResponse,
-  ConceptGraphResponse,
-  MentorPreferencesRequest,
-  MentorPreferencesResponse,
   StudentProgressResponse,
   User,
 } from "../types/api";
@@ -24,17 +20,12 @@ interface AppContextValue {
   selectedUserId: string | null;
   selectedUser: User | null;
   studentProgress: StudentProgressResponse | null;
-  conceptGraph: ConceptGraphResponse | null;
   isBootLoading: boolean;
   isProgressLoading: boolean;
   error: string | null;
   selectUser: (userId: string) => void;
   refreshSession: () => Promise<void>;
   refreshStudentProgress: () => Promise<void>;
-  updateMentorPreferences: (
-    userId: string,
-    preferences: MentorPreferencesRequest
-  ) => Promise<MentorPreferencesResponse>;
   clearError: () => void;
 }
 
@@ -63,46 +54,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [studentProgress, setStudentProgress] =
     useState<StudentProgressResponse | null>(null);
-  const [conceptGraph, setConceptGraph] =
-    useState<ConceptGraphResponse | null>(null);
   const [isBootLoading, setIsBootLoading] = useState<boolean>(true);
   const [isProgressLoading, setIsProgressLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const studentRequestId = useRef(0);
 
   const selectedUser = useMemo(
     () => users.find((u) => u.id === selectedUserId) ?? null,
     [users, selectedUserId]
   );
 
-  const fetchStudentDataForUser = useCallback(async (studentId: string | null) => {
-    const requestId = ++studentRequestId.current;
-    if (!studentId) {
-      // Lecturer personas are not students; never call student-only endpoints with a lecturer ID.
+  const fetchProgressForUser = useCallback(async (user: User | null) => {
+    // Lecturer personas are not students; never call student-only endpoints with a lecturer ID.
+    if (!user || user.role !== "student") {
       setStudentProgress(null);
-      setConceptGraph(null);
       setIsProgressLoading(false);
       return;
     }
 
     setIsProgressLoading(true);
     try {
-      const [progress, graph] = await Promise.all([
-        apiClient.getStudentProgress(studentId),
-        apiClient.getConceptGraph(studentId),
-      ]);
-      if (requestId !== studentRequestId.current) return;
+      const progress = await apiClient.getStudentProgress(user.id);
       setStudentProgress(progress);
-      setConceptGraph(graph);
     } catch (err) {
-      if (requestId !== studentRequestId.current) return;
       setStudentProgress(null);
-      setConceptGraph(null);
       setError(formatError(err));
     } finally {
-      if (requestId === studentRequestId.current) {
-        setIsProgressLoading(false);
-      }
+      setIsProgressLoading(false);
     }
   }, []);
 
@@ -135,10 +112,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refreshSession]);
 
   useEffect(() => {
-    void fetchStudentDataForUser(
-      selectedUser?.role === "student" ? selectedUser.id : null
-    );
-  }, [selectedUser?.id, selectedUser?.role, fetchStudentDataForUser]);
+    void fetchProgressForUser(selectedUser);
+  }, [selectedUser, fetchProgressForUser]);
 
   const selectUser = useCallback((userId: string) => {
     setError(null);
@@ -146,29 +121,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshStudentProgress = useCallback(async () => {
-    await fetchStudentDataForUser(
-      selectedUser?.role === "student" ? selectedUser.id : null
-    );
-  }, [fetchStudentDataForUser, selectedUser?.id, selectedUser?.role]);
-
-  const updateMentorPreferences = useCallback(
-    async (userId: string, preferences: MentorPreferencesRequest) => {
-      const response = await apiClient.updateMentorPreferences(userId, preferences);
-      setUsers((currentUsers) =>
-        currentUsers.map((user) =>
-          user.id === response.user_id
-            ? {
-                ...user,
-                mentor_opt_in: response.mentor_opt_in,
-                is_available: response.is_available,
-              }
-            : user
-        )
-      );
-      return response;
-    },
-    []
-  );
+    await fetchProgressForUser(selectedUser);
+  }, [fetchProgressForUser, selectedUser]);
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -179,14 +133,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedUserId,
       selectedUser,
       studentProgress,
-      conceptGraph,
       isBootLoading,
       isProgressLoading,
       error,
       selectUser,
       refreshSession,
       refreshStudentProgress,
-      updateMentorPreferences,
       clearError,
     }),
     [
@@ -195,14 +147,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedUserId,
       selectedUser,
       studentProgress,
-      conceptGraph,
       isBootLoading,
       isProgressLoading,
       error,
       selectUser,
       refreshSession,
       refreshStudentProgress,
-      updateMentorPreferences,
       clearError,
     ]
   );

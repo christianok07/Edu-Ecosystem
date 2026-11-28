@@ -9,9 +9,7 @@ def test_deterministic_bridge_uses_retrieved_material_and_verified_citations() -
         focus_concept_id="pdf",
     )
     assert result["grounded_status"] == "grounded"
-    assert result["explanation_source"] == "lecture_grounded"
-    assert result["learning_recommendations"] == []
-    assert result["explanation_md"].startswith("**Direct answer:**")
+    assert "prerequisite" in result["explanation_md"].lower()
     assert "Check your understanding" in result["explanation_md"]
     assert result["citations"]
     assert all({"slide_id", "slide_number", "title", "excerpt"} <= citation.keys() for citation in result["citations"])
@@ -38,8 +36,6 @@ def test_no_retrieved_evidence_returns_explicit_empty_citations() -> None:
         "grounded_status": "no_matching_material",
         "explanation_md": "The supplied module slides do not contain enough material to support this request.",
         "citations": [],
-        "explanation_source": "unavailable",
-        "learning_recommendations": [],
     }
 
 
