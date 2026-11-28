@@ -1,0 +1,411 @@
+# Edu-Ecosystem — API Contract
+
+This document is the integration source of truth for the hackathon MVP. All coding agents must follow it. Propose changes before modifying this contract or diverging from it.
+
+## 1. Conventions
+
+- API prefix: `/api` (not `/api/v1`).
+- JSON request and response bodies.
+- IDs are stable strings for users and concepts; seeded slides and assessments may use integer IDs.
+- Mastery is represented as a decimal from `0.0` to `1.0`; the frontend displays percentages.
+- The single mastery threshold is `0.80`.
+- Unknown or missing mastery records count as not demonstrated (below threshold).
+- Dates/times are ISO 8601 strings.
+- Errors use FastAPI's standard `{ "detail": "..." }` shape.
+- The backend owns diagnosis, matching, XP, mastery, and graph states. The frontend displays returned values.
+
+## 2. Seeded demo
+
+### Concepts
+Use stable concept IDs:
+- `prob_basics` — Probability Basics
+- `pdf` — Probability Density Function (PDF)
+- `cdf` — Cumulative Distribution Function (CDF)
+- `expected_value` — Expected Value
+- `variance` — Variance
+
+### Prerequisite edges
+An edge `prerequisite_id -> dependent_id` means the prerequisite must be mastered to unlock the dependent.
+
+Canonical initial edges:
+1. `prob_basics -> pdf`
+2. `pdf -> cdf`
+3. `prob_basics -> expected_value`
+4. `pdf -> expected_value`
+5. `expected_value -> variance`
+
+This is a DAG with branching. The graph service must support arbitrary DAG traversal within this seeded scope, not hardcoded chain behavior.
+
+### Slide seed
+Seed 10 slides, two per concept, with content, key terms and concept links. Slide content is authored seed material and must be the only citation source for demo explanations. Seed content should be internally consistent with the concept graph.
+
+### Users
+Seed four students and one lecturer for demonstration. The user list may include role and XP for the demo switcher. Do not expose student identities in lecturer confusion aggregates.
+`GET /api/users` may include the additive `mentor_opt_in` and `is_available` booleans. `PATCH /api/users/{user_id}/mentor-preferences` accepts both booleans for a student:
+```json
+{ "mentor_opt_in": true, "is_available": true }
+```
+It returns `{ "user_id": "maya", "mentor_opt_in": true, "is_available": true }`. Seeded mastery scores are mock assessment-backed results; the database records mastery provenance so self-reported scores never count as demonstrated mastery. Mentoring capacity defaults to 2 active interventions per mentor and is configurable with `MENTORING_CAPACITY`.
+
+### Assessments
+Seed five multiple-choice questions per concept (25 total). The API must not reveal correct answers before submission.
+
+## 3. Core diagnosis and graph rules
+
+### Diagnosis
+For a slide/topic concept without a recognized highlight:
+1. Obtain all prerequisite ancestors, including every branch, without duplicates.
+2. Treat missing mastery as below 0.80.
+3. If any ancestor is below threshold, classify as `prerequisite_gap`. Return all unmet ancestor concepts and choose a deterministic focus (the earliest unmet ancestor in topological order).
+4. If all ancestors are mastered but topic mastery is below 0.80, classify as `current_topic_support`.
+5. If the topic and all ancestors are mastered, return `no_prerequisite_gap`.
+
+Recognize a highlighted term only by a case-insensitive exact match after punctuation/whitespace normalization against a seeded concept ID, concept name, or alias. Do not use partial substring matching; ambiguous matches are unrecognized. A recognized concept is relevant if it is the slide topic, a transitive prerequisite of the topic, or its name/ID/alias appears as a whole phrase in the slide title, content, or key terms. A recognized but unrelated concept is reported as such and does not change topic diagnosis. A concept mentioned on the slide but not in the topic's prerequisite ancestors may be investigated, but must never be described as a prerequisite of the topic.
+
+For a relevant recognized highlight, diagnose that concept and all its own prerequisite ancestors using the same threshold and graph traversal. If any ancestor is below threshold, return `prerequisite_gap` and focus the earliest unmet ancestor. If its ancestors are mastered but the highlighted concept is below threshold, return `highlighted_concept_support` and focus that concept. If the highlighted concept is mastered, diagnose the original slide topic normally; mastery of the highlight does not clear confusion about the topic. With no recognized relevant highlight, retain the original topic diagnosis. The existing `focus_concept_id` remains the diagnosis focus. Add `topic_concept_id` (original topic), nullable `recognized_highlighted_concept_id`, `investigated_concept_id`, and `highlight_relationship`. Relationship values are `not_provided`, `unrecognized`, `ambiguous`, `unrelated`, `same_topic`, `prerequisite`, and `mentioned_non_prerequisite`.
+
+### Peer eligibility
+For the diagnosed support concept (`focus_concept_id`):
+- A peer must have role `student`, must not be the requester, must have opted in (`mentor_opt_in=true`), be available (`is_available=true`), and have fewer active interventions than the configured capacity.
+- The peer must have assessment-backed mastery >= 0.80 for the diagnosed support concept and every transitive prerequisite ancestor of that support concept. Self-reported, missing, or below-threshold mastery fails eligibility.
+- `required_concepts` is the support concept's transitive ancestors in topological order followed by the support concept. Return those concepts and a transparent reason for eligibility.
+- Sort deterministically by: mean demonstrated mastery across `required_concepts` (descending), diagnosis-focus mastery (descending), current active mentoring load (ascending), XP (descending), then ID ascending.
+
+Mentor availability and opt-in are filters, not substitutes for mastery. Current load is the count of active peer-help interventions. A match is only a suggestion and consumes no capacity until a peer-help intervention is started. The `GET /api/peers/match` response keeps its existing fields; `current_mentoring_load` and `mentoring_capacity` are additive match fields.
+
+### Skill-tree state
+For each concept:
+- `mastered`: own mastery >= 0.80.
+- `unlocked`: not mastered and every direct prerequisite has >= 0.80 mastery (root nodes are unlocked).
+- `locked`: at least one direct prerequisite is below 0.80.
+- Include mastery score, state, and graph coordinates if used for rendering.
+- Backend calculates this state; frontend does not reimplement it.
+
+## 4. Retrieval and grounding
+
+- Retrieve slides only from the investigated concept and its prerequisite ancestors.
+- Prefer material tied to the diagnosed support target when there is a prerequisite gap, while including relevant investigated-concept material where appropriate.
+- A slide that merely mentions a non-prerequisite highlighted concept establishes relevance but does not expand citation scope.
+- Deterministic retrieval; no vector database.
+- Retrieve at most three relevant slides for a bridge explanation.
+- Grounded citations must point to real seeded slide IDs and should be verifiable against returned/seeded content.
+- If highlighted text is supplied, retrieval must evaluate whether it is actually supported by retrieved content. If no adequate evidence exists, return `no_matching_material`, empty citations, and a clear explanation that the supplied module materials do not substantiate the request.
+- AI provider abstraction is optional for the MVP, and must support a deterministic fallback. The fallback must use the same evidence rules.
+- External LLM use (if enabled) must be configured by environment variables; never hardcode keys. Validate citations against the retrieved slide IDs and fall back on provider failure or invalid output.
+- Never fabricate excerpts, slide references, or facts.
+
+## 5. API endpoints
+
+### Health
+`GET /api/health`
+
+Response:
+```json
+{ "status": "ok", "llm_provider": "deterministic" }
+```
+`llm_provider` describes the active provider or fallback.
+
+### Demo users
+`GET /api/users`
+
+Response: array of demo user objects:
+```json
+[
+  { "id": "alex", "name": "Alex Chen", "role": "student", "xp": 120, "avatar_color": "#..." }
+]
+```
+The sample object is illustrative. Seeded user IDs/names may be adjusted in seed data, but must remain stable once UI integration begins.
+
+### Slides
+`GET /api/slides`
+Optional query: `concept_id`.
+
+Response array:
+```json
+[
+  {
+    "id": 1,
+    "slide_number": 1,
+    "concept_id": "prob_basics",
+    "title": "Sample Spaces",
+    "content_md": "...",
+    "key_terms": ["sample space", "event"]
+  }
+]
+```
+
+### Concept graph
+`GET /api/concepts/graph?user_id=alex`
+
+Response:
+```json
+{
+  "threshold": 0.8,
+  "nodes": [
+    {
+      "id": "prob_basics",
+      "title": "Probability Basics",
+      "mastery": 0.85,
+      "state": "mastered",
+      "tree_x": 0.1,
+      "tree_y": 0.5
+    }
+  ],
+  "edges": [
+    { "source": "prob_basics", "target": "pdf" }
+  ]
+}
+```
+`mastery` may be null or 0.0 for unassessed concepts, but unassessed must not be treated as mastered. Choose and consistently implement one representation. `state` is `locked`, `unlocked`, or `mastered`.
+
+### Confusion submission and intervention
+`POST /api/confusion`
+
+Request:
+```json
+{
+  "user_id": "alex",
+  "slide_id": 5,
+  "concept_id": "cdf",
+  "highlighted_term": "CDF"
+}
+```
+
+Response:
+```json
+{
+  "event_id": 1,
+  "diagnosis": {
+    "type": "prerequisite_gap",
+    "focus_concept_id": "pdf",
+    "unmet_prerequisite_ids": ["pdf"],
+    "topic_concept_id": "cdf",
+    "recognized_highlighted_concept_id": "cdf",
+    "investigated_concept_id": "cdf",
+    "highlight_relationship": "same_topic"
+  },
+  "intervention": {
+    "grounded_status": "grounded",
+    "explanation_md": "...",
+    "citations": [
+      { "slide_id": 3, "slide_number": 3, "title": "...", "excerpt": "..." }
+    ]
+  }
+}
+```
+Grounded status values: `grounded` or `no_matching_material`. When no evidence is sufficient, citations must be empty and the explanation must state the limitation. `diagnosis.type` can be `prerequisite_gap`, `current_topic_support`, `highlighted_concept_support`, or `no_prerequisite_gap`. Existing diagnosis fields remain; the fields shown above are additive. `focus_concept_id` remains the diagnosis focus and peer-support target.
+
+### Confusion pulse
+`GET /api/confusion/pulse`
+
+Response:
+```json
+{
+  "total_events": 8,
+  "by_slide": [{ "slide_id": 3, "count": 5 }],
+  "by_concept": [{ "concept_id": "pdf", "count": 5 }]
+}
+```
+Aggregates only. Do not include user IDs or individual event payloads. Simulated events may be included but must be identified as simulated if the UI needs to distinguish them.
+
+### Lecturer dashboard
+`GET /api/dashboard/summary`
+
+Response shape:
+```json
+{
+  "total_events": 8,
+  "by_slide": [],
+  "by_concept": [],
+  "top_terms": [],
+  "cohort_mastery": []
+}
+```
+The exact chart data shape should be documented in schemas and consistently used by both sides. No identifiable student confusion records.
+Each concept aggregate may include `highlighted_concept_support_count` in addition to prerequisite-gap and current-topic counts.
+
+### Peer matching
+`GET /api/peers/match?user_id=alex&concept_id=expected_value`
+
+Optional query parameters `slide_id` and `highlighted_term` let matching repeat the same server-side recognition and diagnosis used by confusion submission. Existing requests without them retain topic-based diagnosis.
+The `diagnosis` object retains its existing fields and includes the same additive topic, recognized-highlight, investigated-concept, and relationship fields as `POST /api/confusion`.
+
+Response:
+```json
+{
+  "diagnosis": {
+    "type": "prerequisite_gap",
+    "focus_concept_id": "pdf",
+    "topic_concept_id": "expected_value",
+    "recognized_highlighted_concept_id": null,
+    "investigated_concept_id": "expected_value",
+    "highlight_relationship": "not_provided"
+  },
+  "required_concepts": ["prob_basics", "pdf"],
+  "matches": [
+    {
+      "user_id": "maya",
+      "name": "Maya Lin",
+      "mastery_by_concept": { "prob_basics": 0.95, "pdf": 0.9 },
+      "reason": "Assessment-backed mastery of the diagnosed support concept and all its required prerequisites; available, opted in, and within mentoring capacity.",
+      "current_mentoring_load": 0,
+      "mentoring_capacity": 2
+    }
+  ]
+}
+```
+The response must never include a peer who fails any required mastery check. Match results are demo data, not a real messaging or booking service.
+
+The `current_mentoring_load` and `mentoring_capacity` fields are additive. Existing response fields remain unchanged. Capacity comes from the configurable `MENTORING_CAPACITY` setting and applies to active interventions.
+
+### Peer-help completion
+`POST /api/peer-help`
+
+Request:
+```json
+{ "user_id": "alex", "mentor_id": "maya", "concept_id": "expected_value", "slide_id": 8, "highlighted_term": "PDF" }
+```
+
+`slide_id` and `highlighted_term` are optional and let the endpoint reproduce highlight-aware diagnosis. Creates an active demo peer-help intervention only if `mentor_id` is currently eligible for the requester's diagnosed support target and has capacity. Response:
+```json
+{ "intervention_id": 1, "status": "active", "mentor_id": "maya", "focus_concept_id": "pdf" }
+```
+Creating an intervention awards no XP. It records assignment state and does not provide chat, scheduling, or real-time interaction.
+
+`POST /api/peer-help/{intervention_id}/complete`
+
+Request:
+```json
+{ "successful": true }
+```
+
+Response:
+```json
+{
+  "intervention_id": 1,
+  "status": "completed",
+  "successful": true,
+  "learner_xp_earned": 25,
+  "mentor_xp_earned": 40,
+  "mentor_badge_awarded": true
+}
+```
+`successful=false` closes the intervention without rewards. Completion is idempotent: repeated requests never grant additional XP or badges. A `peer_mentor` badge is awarded once after the mentor's first successful intervention.
+
+### Student progress
+`GET /api/students/{student_id}/progress`
+
+Returns the student's total XP, mastered/unlocked/locked concept IDs, per-concept mastery/state, and badges:
+```json
+{
+  "user_id": "alex",
+  "total_xp": 120,
+  "mastered_concepts": ["prob_basics"],
+  "unlocked_concepts": ["pdf"],
+  "locked_concepts": ["cdf", "expected_value", "variance"],
+  "concepts": [{ "concept_id": "prob_basics", "mastery": 0.9, "state": "mastered" }],
+  "badges": []
+}
+```
+Mastery states and unlocks are computed by the backend using assessment-backed mastery and the canonical prerequisite graph.
+
+### Assessments
+`GET /api/assessments?concept_id=pdf`
+
+Response: array of question objects with `id`, `concept_id`, `question`, and `options`. Do not return `correct_index` or equivalent.
+
+`POST /api/assessments/submit`
+
+Request:
+```json
+{
+  "user_id": "alex",
+  "concept_id": "pdf",
+  "answers": [
+    { "assessment_id": 6, "selected_index": 0 },
+    { "assessment_id": 7, "selected_index": 2 },
+    { "assessment_id": 8, "selected_index": 1 },
+    { "assessment_id": 9, "selected_index": 0 },
+    { "assessment_id": 10, "selected_index": 1 }
+  ]
+}
+```
+
+Response:
+```json
+{
+  "score": 0.8,
+  "correct_count": 4,
+  "question_count": 5,
+  "previous_mastery": 0.4,
+  "new_mastery": 0.8,
+  "mastered": true,
+  "xp_earned": 140,
+  "total_xp": 260,
+  "newly_unlocked_concepts": ["cdf", "expected_value"],
+  "results": [
+    { "assessment_id": 6, "correct": true },
+    { "assessment_id": 7, "correct": true },
+    { "assessment_id": 8, "correct": true },
+    { "assessment_id": 9, "correct": true },
+    { "assessment_id": 10, "correct": false }
+  ]
+}
+```
+This example is illustrative. The implementation specifies result-item fields in schemas and never reveals correct answers in the pre-submission endpoint. Submit one answer for each of the five questions returned for that concept. Mastery is `max(previous_assessment_backed_mastery, score)`; self-reported or unverified values are not used. Each newly correct assessment question awards 20 XP once per student/question. The first crossing of the 0.80 concept mastery threshold awards an additional 60 XP once per student/concept. Repeated or previously rewarded answers grant no additional XP. A successful peer-help completion awards 25 XP to the learner and 40 XP to the mentor once; starting a match or intervention awards no XP. All awards are recorded with unique idempotency keys in `xp_events`.
+
+### Simulated confusion
+`POST /api/demo/simulate-confusion`
+
+Request:
+```json
+{ "count": 5 }
+```
+`count` may be optional with a documented default.
+
+Response includes number of added events and updated pulse.
+
+### Demo reset
+`POST /api/demo/reset`
+
+Response:
+```json
+{ "status": "reset" }
+```
+Reset restores the canonical seeded scenario.
+
+## 6. Database model guidance
+
+SQLite tables (minimum required for MVP; agents may combine/normalize tables only with a documented reason and without changing the API):
+- `users`
+- `concepts`
+- `concept_edges`
+- `slides`
+- `slide_concepts` (or equivalent if a slide can link to multiple concepts)
+- `student_mastery`
+- `confusion_events`
+- `interventions` (optional persistence of generated intervention history)
+- `assessments`
+- `assessment_results` (unique per student/question for duplicate reward protection)
+- `xp_events` (unique idempotency key, reason, amount and source for every award)
+- `peer_help_interventions` (learner, mentor, focus concept, status, completion outcome and timestamps)
+- `student_badges` (unique student/badge key and award timestamp)
+
+Use stable IDs and foreign-key constraints where practical. Store mastery as REAL in `[0,1]` with an evidence source (`assessment` or `self_reported`); only `assessment` qualifies for peer matching or unlocks. Student rows include `mentor_opt_in` and `is_available` booleans. Keep database access and initialization centralized in `db.py`; apply additive migrations so existing Task 1–4 databases and confusion events remain intact. Keep validation models in `schemas.py` and database/record definitions in `models.py` (or clearly document the chosen representation if using raw SQLite records).
+
+## 7. Implementation order
+
+1. **Milestone 1 — Scaffold and data layer:** repository layout, backend configuration, SQLite initialization, schema, seed data, health endpoint, basic tests.
+2. **Milestone 2 — Backend behavior and API:** graph diagnosis, retrieval and grounding, peer matching, assessment logic, routes, tests.
+3. **Milestone 3 — Learner frontend:** React/Vite/Tailwind shell, typed client, slide viewer, highlighting, confusion flag, bridge UI and pulse.
+4. **Milestone 4 — Skill tree and learning interactions:** Phaser 3 tree, assessment flow, mastery/XP, peer matching.
+5. **Milestone 5 — Lecturer dashboard and demo polish:** anonymous dashboard, simulated confusion, reset, end-to-end verification and README.
+
+## 8. Integration workflow
+
+- Freeze this contract for the initial implementation.
+- Backend agent implements and tests routes and response shapes before frontend integration.
+- Frontend agent consumes only the documented API shapes through `frontend/src/api/client.ts`.
+- Avoid both agents editing the same files at the same time.
+- If agents disagree or discover a contract gap, they must stop and propose a concise change; the project owner approves and updates this document before implementation continues.
+- Keep a repeatable demo and test each milestone before advancing.

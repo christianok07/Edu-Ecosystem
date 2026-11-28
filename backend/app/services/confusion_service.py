@@ -1,0 +1,419 @@
+"""Confusion event persistence, graph diagnosis, and privacy-safe aggregates."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from typing import Any
+
+from app.config import DATABASE_PATH, MASTERY_THRESHOLD
+from app.db import connect, initialize_database
+from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO_USERS, SLIDES
+from app.services.concept_recognition import ConceptRecognizer
+from app.services.graph_service import ConceptGraph, build_concept_graph
+from app.services.llm_service import BridgeExplanationService
+
+
+class ConfusionService:
+    def __init__(
+        self,
+        database_path: str | Path = DATABASE_PATH,
+        graph: ConceptGraph | None = None,
+        bridge: BridgeExplanationService | None = None,
+    ) -> None:
+        self.database_path = database_path
+        self.graph = graph or build_concept_graph()
+        self.bridge = bridge or BridgeExplanationService(graph=self.graph)
+        self._slides_by_id = {int(slide["id"]): slide for slide in SLIDES}
+        self.concept_recognizer = ConceptRecognizer(self.graph)
+
+    def initialize(self) -> None:
+        initialize_database(self.database_path)
+        with connect(self.database_path) as connection:
+            connection.executemany(
+                """INSERT OR IGNORE INTO users
+                   (id, name, role, xp, mentor_opt_in, is_available) VALUES (?, ?, ?, ?, ?, ?)""",
+                [
+                    (user["id"], user["name"], user["role"], user["xp"], user["mentor_opt_in"], user["is_available"])
+                    for user in DEMO_USERS
+                ],
+            )
+            preferences_seeded = connection.execute(
+                "SELECT 1 FROM app_metadata WHERE key = 'mentor_preferences_seeded'"
+            ).fetchone()
+            if preferences_seeded is None:
+                connection.executemany(
+                    "UPDATE users SET mentor_opt_in = ?, is_available = ? WHERE id = ?",
+                    [(user["mentor_opt_in"], user["is_available"], user["id"]) for user in DEMO_USERS],
+                )
+                connection.execute(
+                    "INSERT INTO app_metadata(key, value) VALUES ('mentor_preferences_seeded', 'true')"
+                )
+            connection.executemany(
+                """INSERT OR IGNORE INTO student_mastery
+                   (user_id, concept_id, score, evidence_source) VALUES (?, ?, ?, 'assessment')""",
+                [
+                    (user_id, concept_id, score)
+                    for user_id, mastery in DEMO_MASTERY.items()
+                    for concept_id, score in mastery.items()
+                ],
+            )
+            connection.executemany(
+                """UPDATE student_mastery SET evidence_source = 'assessment'
+                   WHERE user_id = ? AND concept_id = ? AND evidence_source = 'unverified'""",
+                [(user_id, concept_id) for user_id, mastery in DEMO_MASTERY.items() for concept_id in mastery],
+            )
+            connection.executemany(
+                """INSERT OR IGNORE INTO assessments
+                   (id, concept_id, question, options_json, correct_index) VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (q["id"], q["concept_id"], q["question"], json.dumps(q["options"]), q["correct_index"])
+                    for q in ASSESSMENTS
+                ],
+            )
+            for event in DEMO_CONFUSION_EVENTS:
+                diagnosis = self._diagnose_from_connection(
+                    connection, str(event["user_id"]), str(event["concept_id"])
+                )
+                connection.execute(
+                    """INSERT OR IGNORE INTO confusion_events
+                       (event_key, user_id, slide_id, concept_id, highlighted_term,
+                        diagnosis_type, is_simulated, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                    (
+                        event["event_key"], event["user_id"], event["slide_id"],
+                        event["concept_id"], event["highlighted_term"], diagnosis["type"],
+                        "2026-01-01T12:00:00+00:00",
+                    ),
+                )
+
+    def simulate_confusion(self, count: int = 5) -> dict[str, Any]:
+        """Add deterministic simulated confusion events and return the refreshed pulse."""
+        if count < 0:
+            raise ValueError("count must be zero or greater")
+
+        with connect(self.database_path) as connection:
+            existing_keys = connection.execute(
+                "SELECT event_key FROM confusion_events WHERE event_key LIKE 'demo-sim-%'"
+            ).fetchall()
+            sequence = max(
+                (int(row["event_key"].removeprefix("demo-sim-")) for row in existing_keys),
+                default=0,
+            )
+            for offset in range(1, count + 1):
+                event_number = sequence + offset
+                template = DEMO_CONFUSION_EVENTS[(event_number - 1) % len(DEMO_CONFUSION_EVENTS)]
+                user_id = str(template["user_id"])
+                concept_id = str(template["concept_id"])
+                diagnosis = self._diagnose_from_connection(connection, user_id, concept_id)
+                connection.execute(
+                    """INSERT INTO confusion_events
+                       (event_key, user_id, slide_id, concept_id, highlighted_term,
+                        diagnosis_type, is_simulated, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                    (
+                        f"demo-sim-{event_number}", user_id, int(template["slide_id"]),
+                        concept_id, str(template["highlighted_term"]), diagnosis["type"],
+                        "2026-01-01T12:00:00+00:00",
+                    ),
+                )
+
+        return {"added_events": count, "pulse": self.pulse()}
+
+    def reset_demo_data(self) -> None:
+        """Restore seeded demo users and data while retaining unrelated users' records."""
+        self.initialize()
+        demo_user_ids = [str(user["id"]) for user in DEMO_USERS]
+        placeholders = ", ".join("?" for _ in demo_user_ids)
+
+        with connect(self.database_path) as connection:
+            connection.execute(
+                f"""DELETE FROM peer_help_interventions
+                    WHERE learner_id IN ({placeholders}) OR mentor_id IN ({placeholders})""",
+                (*demo_user_ids, *demo_user_ids),
+            )
+            for table in ("assessment_results", "xp_events", "student_badges", "student_mastery", "confusion_events"):
+                connection.execute(
+                    f"DELETE FROM {table} WHERE user_id IN ({placeholders})",
+                    demo_user_ids,
+                )
+            connection.executemany(
+                """UPDATE users SET name = ?, role = ?, xp = ?, mentor_opt_in = ?, is_available = ?
+                   WHERE id = ?""",
+                [
+                    (
+                        user["name"], user["role"], user["xp"], user["mentor_opt_in"],
+                        user["is_available"], user["id"],
+                    )
+                    for user in DEMO_USERS
+                ],
+            )
+
+        # Reuse the canonical seed path for mastery, assessments, and simulated events.
+        self.initialize()
+
+    def diagnose(self, user_id: str, concept_id: str) -> dict[str, Any]:
+        if concept_id not in self.graph.graph:
+            raise KeyError(f"Unknown concept: {concept_id}")
+        with connect(self.database_path) as connection:
+            return self._diagnose_from_connection(connection, user_id, concept_id)
+
+    def diagnose_context(
+        self,
+        user_id: str,
+        topic_concept_id: str,
+        highlighted_term: str | None = None,
+        slide_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Diagnose the slide topic or a relevant, recognized highlighted concept."""
+        if topic_concept_id not in self.graph.graph:
+            raise KeyError(f"Unknown concept: {topic_concept_id}")
+        slide = None
+        if slide_id is not None:
+            slide = self._slides_by_id.get(slide_id)
+            if slide is None:
+                raise KeyError(f"Unknown slide: {slide_id}")
+            if slide["concept_id"] != topic_concept_id:
+                raise ValueError("slide_id and concept_id refer to different concepts")
+
+        with connect(self.database_path) as connection:
+            return self._diagnose_context_from_connection(
+                connection, user_id, topic_concept_id, highlighted_term, slide_id
+            )
+
+    def _diagnose_context_from_connection(
+        self,
+        connection: Any,
+        user_id: str,
+        topic_concept_id: str,
+        highlighted_term: str | None,
+        slide_id: int | None,
+    ) -> dict[str, Any]:
+        if topic_concept_id not in self.graph.graph:
+            raise KeyError(f"Unknown concept: {topic_concept_id}")
+        slide = None
+        if slide_id is not None:
+            slide = self._slides_by_id.get(slide_id)
+            if slide is None:
+                raise KeyError(f"Unknown slide: {slide_id}")
+            if slide["concept_id"] != topic_concept_id:
+                raise ValueError("slide_id and concept_id refer to different concepts")
+        recognized_id, recognition_status = self.concept_recognizer.resolve(highlighted_term)
+        if highlighted_term is None:
+            relationship = "not_provided"
+        elif recognition_status == "ambiguous":
+            relationship = "ambiguous"
+        elif recognized_id is None:
+            relationship = "unrecognized"
+        elif recognized_id == topic_concept_id:
+            relationship = "same_topic"
+        elif recognized_id in self.graph.prerequisite_ancestors(topic_concept_id):
+            relationship = "prerequisite"
+        elif slide is not None and self.concept_recognizer.is_mentioned(recognized_id, slide):
+            relationship = "mentioned_non_prerequisite"
+        else:
+            relationship = "unrelated"
+
+        investigated_id = topic_concept_id
+        base_diagnosis: dict[str, Any]
+        if recognized_id is not None and relationship in {
+            "same_topic", "prerequisite", "mentioned_non_prerequisite"
+        }:
+            highlighted_diagnosis = self._diagnose_from_connection(connection, user_id, recognized_id)
+            if highlighted_diagnosis["type"] == "prerequisite_gap":
+                investigated_id = recognized_id
+                base_diagnosis = highlighted_diagnosis
+            elif highlighted_diagnosis["type"] == "current_topic_support":
+                investigated_id = recognized_id
+                base_diagnosis = {
+                    **highlighted_diagnosis,
+                    "type": "highlighted_concept_support",
+                    "focus_concept_id": recognized_id,
+                }
+            else:
+                # A mastered highlighted concept does not erase confusion about the slide topic.
+                base_diagnosis = self._diagnose_from_connection(connection, user_id, topic_concept_id)
+        else:
+            base_diagnosis = self._diagnose_from_connection(connection, user_id, topic_concept_id)
+
+        return {
+            **base_diagnosis,
+            "topic_concept_id": topic_concept_id,
+            "recognized_highlighted_concept_id": recognized_id,
+            "investigated_concept_id": investigated_id,
+            "highlight_relationship": relationship,
+        }
+
+    def _diagnose_from_connection(self, connection: Any, user_id: str, concept_id: str) -> dict[str, Any]:
+        user = connection.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None or user["role"] != "student":
+            raise KeyError(f"Unknown student: {user_id}")
+        rows = connection.execute(
+            """SELECT concept_id, score FROM student_mastery
+               WHERE user_id = ? AND evidence_source = 'assessment'""",
+            (user_id,),
+        ).fetchall()
+        mastery = {row["concept_id"]: row["score"] for row in rows}
+        ancestors = self.graph.prerequisite_ancestors(concept_id)
+        unmet = [
+            ancestor for ancestor in ancestors
+            if mastery.get(ancestor) is None or mastery[ancestor] < MASTERY_THRESHOLD
+        ]
+        if unmet:
+            return {
+                "type": "prerequisite_gap",
+                "focus_concept_id": unmet[0],
+                "unmet_prerequisite_ids": unmet,
+            }
+        if mastery.get(concept_id) is None or mastery[concept_id] < MASTERY_THRESHOLD:
+            return {
+                "type": "current_topic_support",
+                "focus_concept_id": concept_id,
+                "unmet_prerequisite_ids": [],
+            }
+        return {
+            "type": "no_prerequisite_gap",
+            "focus_concept_id": concept_id,
+            "unmet_prerequisite_ids": [],
+        }
+
+    def submit(
+        self,
+        user_id: str,
+        slide_id: int | None = None,
+        concept_id: str | None = None,
+        highlighted_term: str | None = None,
+    ) -> dict[str, Any]:
+        if slide_id is None and concept_id is None:
+            raise ValueError("Provide a slide_id or concept_id")
+        if slide_id is not None:
+            slide = self._slides_by_id.get(slide_id)
+            if slide is None:
+                raise KeyError(f"Unknown slide: {slide_id}")
+            slide_concept = str(slide["concept_id"])
+            if concept_id is not None and concept_id != slide_concept:
+                raise ValueError("slide_id and concept_id refer to different concepts")
+            concept_id = concept_id or slide_concept
+        assert concept_id is not None
+        if concept_id not in self.graph.graph:
+            raise KeyError(f"Unknown concept: {concept_id}")
+
+        with connect(self.database_path) as connection:
+            diagnosis = self._diagnose_context_from_connection(
+                connection, user_id, concept_id, highlighted_term, slide_id
+            )
+            cursor = connection.execute(
+                """INSERT INTO confusion_events
+                   (user_id, slide_id, concept_id, highlighted_term, diagnosis_type,
+                    is_simulated, created_at)
+                   VALUES (?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    user_id, slide_id, concept_id, highlighted_term, diagnosis["type"],
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            event_id = int(cursor.lastrowid)
+
+        recognized_highlight = diagnosis["recognized_highlighted_concept_id"]
+        investigated_concept = diagnosis["investigated_concept_id"]
+        bridge_query = highlighted_term
+        if recognized_highlight is not None and investigated_concept != recognized_highlight:
+            bridge_query = None
+        intervention = self.bridge.explain(
+            student_id=user_id,
+            target_concept_id=investigated_concept,
+            highlighted_term=bridge_query,
+            focus_concept_id=diagnosis["focus_concept_id"],
+            original_topic_concept_id=concept_id,
+            highlight_relationship=diagnosis["highlight_relationship"],
+        )
+        return {"event_id": event_id, "diagnosis": diagnosis, "intervention": intervention}
+
+    def pulse(self) -> dict[str, Any]:
+        with connect(self.database_path) as connection:
+            total = connection.execute("SELECT COUNT(*) FROM confusion_events").fetchone()[0]
+            by_slide = connection.execute(
+                """SELECT slide_id, COUNT(*) AS count FROM confusion_events
+                   WHERE slide_id IS NOT NULL GROUP BY slide_id ORDER BY count DESC, slide_id ASC"""
+            ).fetchall()
+            by_concept = connection.execute(
+                """SELECT concept_id, COUNT(*) AS count FROM confusion_events
+                   GROUP BY concept_id ORDER BY count DESC, concept_id ASC"""
+            ).fetchall()
+        return {
+            "total_events": total,
+            "by_slide": [{"slide_id": row["slide_id"], "count": row["count"]} for row in by_slide],
+            "by_concept": [{"concept_id": row["concept_id"], "count": row["count"]} for row in by_concept],
+        }
+
+    def dashboard_summary(self) -> dict[str, Any]:
+        with connect(self.database_path) as connection:
+            event_rows = connection.execute(
+                """SELECT slide_id, concept_id, highlighted_term, diagnosis_type
+                   FROM confusion_events ORDER BY id"""
+            ).fetchall()
+            mastery_rows = connection.execute(
+                """SELECT sm.concept_id, sm.score FROM student_mastery sm
+                   JOIN users u ON u.id = sm.user_id
+                   WHERE u.role = 'student' AND sm.evidence_source = 'assessment'"""
+            ).fetchall()
+
+        slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None)
+        concept_counts = Counter(row["concept_id"] for row in event_rows)
+        gap_counts = Counter(row["concept_id"] for row in event_rows if row["diagnosis_type"] == "prerequisite_gap")
+        topic_counts = Counter(row["concept_id"] for row in event_rows if row["diagnosis_type"] == "current_topic_support")
+        highlighted_counts = Counter(
+            row["concept_id"] for row in event_rows
+            if row["diagnosis_type"] == "highlighted_concept_support"
+        )
+        term_counts: Counter[str] = Counter(
+            row["highlighted_term"].strip().casefold()
+            for row in event_rows if row["highlighted_term"] and row["highlighted_term"].strip()
+        )
+        titles = {concept_id: attrs.get("title", concept_id) for concept_id, attrs in self.graph.graph.nodes(data=True)}
+        slides_by_id = self._slides_by_id
+
+        by_slide = []
+        for slide_id, count in sorted(slide_counts.items(), key=lambda item: (-item[1], item[0])):
+            slide = slides_by_id[slide_id]
+            by_slide.append({
+                "slide_id": slide_id,
+                "slide_number": slide["slide_number"],
+                "title": slide["title"],
+                "concept_id": slide["concept_id"],
+                "count": count,
+            })
+        by_concept = [
+            {
+                "concept_id": concept_id,
+                "title": titles[concept_id],
+                "total_count": concept_counts[concept_id],
+                "prerequisite_gap_count": gap_counts[concept_id],
+                "current_topic_count": topic_counts[concept_id],
+                "highlighted_concept_support_count": highlighted_counts[concept_id],
+            }
+            for concept_id in self.graph.graph.nodes
+        ]
+        mastery_by_concept: dict[str, list[float]] = {concept_id: [] for concept_id in self.graph.graph.nodes}
+        for row in mastery_rows:
+            mastery_by_concept[row["concept_id"]].append(row["score"])
+        cohort_mastery = []
+        for concept_id, scores in mastery_by_concept.items():
+            cohort_mastery.append({
+                "concept_id": concept_id,
+                "title": titles[concept_id],
+                "avg_mastery": round(sum(scores) / len(scores), 4) if scores else 0.0,
+                "mastered_count": sum(score >= MASTERY_THRESHOLD for score in scores),
+            })
+        return {
+            "total_events": len(event_rows),
+            "by_slide": by_slide,
+            "by_concept": by_concept,
+            "top_terms": [
+                {"term": term, "count": count}
+                for term, count in sorted(term_counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+            ],
+            "cohort_mastery": cohort_mastery,
+        }

@@ -1,0 +1,71 @@
+"""Typed request and response models for the implemented confusion flow."""
+
+from pydantic import BaseModel, Field
+
+
+class ConfusionRequest(BaseModel):
+    user_id: str
+    slide_id: int | None = None
+    concept_id: str | None = None
+    highlighted_term: str | None = None
+
+
+class DiagnosisResponse(BaseModel):
+    type: str
+    focus_concept_id: str
+    unmet_prerequisite_ids: list[str]
+    topic_concept_id: str
+    recognized_highlighted_concept_id: str | None
+    investigated_concept_id: str
+    highlight_relationship: str
+
+
+class CitationResponse(BaseModel):
+    slide_id: int
+    slide_number: int
+    title: str
+    excerpt: str
+
+
+class InterventionResponse(BaseModel):
+    grounded_status: str
+    explanation_md: str
+    citations: list[CitationResponse]
+
+
+class ConfusionResponse(BaseModel):
+    event_id: int
+    diagnosis: DiagnosisResponse
+    intervention: InterventionResponse
+
+
+class AssessmentAnswer(BaseModel):
+    assessment_id: int
+    selected_index: int
+
+
+class AssessmentSubmission(BaseModel):
+    user_id: str
+    concept_id: str
+    answers: list[AssessmentAnswer]
+
+
+class PeerHelpRequest(BaseModel):
+    user_id: str
+    mentor_id: str
+    concept_id: str
+    slide_id: int | None = None
+    highlighted_term: str | None = None
+
+
+class PeerHelpCompletion(BaseModel):
+    successful: bool
+
+
+class MentorPreferences(BaseModel):
+    mentor_opt_in: bool
+    is_available: bool
+
+
+class SimulateConfusionRequest(BaseModel):
+    count: int = Field(default=5, ge=0)
