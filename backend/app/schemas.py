@@ -83,3 +83,33 @@ class MentorPreferences(BaseModel):
 
 class SimulateConfusionRequest(BaseModel):
     count: int = Field(default=5, ge=0)
+
+
+class ModuleResponse(BaseModel):
+    id: str
+    title: str
+
+
+class DocumentMetadataResponse(BaseModel):
+    id: str
+    module_id: str
+    concept_id: str
+    original_filename: str
+    uploader_id: str
+    file_size: int
+    page_count: int
+    sha256: str
+    uploaded_at: str
+
+
+class UploadedSlideResponse(BaseModel):
+    id: int
+    slide_number: int
+    page_number: int
+    concept_id: str
+    title: str
+
+
+class UploadedDocumentResponse(BaseModel):
+    document: DocumentMetadataResponse
+    slides: list[UploadedSlideResponse]

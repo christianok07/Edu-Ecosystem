@@ -39,6 +39,11 @@ This is a DAG with branching. The graph service must support arbitrary DAG trave
 ### Slide seed
 Seed 10 slides, two per concept, with content, key terms and concept links. Slide content is authored seed material and must be the only citation source for demo explanations. Seed content should be internally consistent with the concept graph.
 
+### Lecturer PDF uploads
+Phase 8 supports text-based PDF uploads to a module. Each upload is manually assigned one existing concept in that module's supported graph; this does not add or alter prerequisite edges. The backend stores the original filename, uploader, byte size, page count, SHA-256 hash, timestamp, PDF bytes, and one persisted slide row per source page. Blank pages retain their original page numbers. The upload limit is 10 MiB and 50 pages. Encrypted, malformed, or image-only PDFs are rejected; OCR is not supported.
+
+The existing `GET /api/slides` response and the current AI Tutor citation source remain unchanged in this task. Uploaded slides become available through the slide repository, but AI Tutor retrieval/citations will only use them after a separately approved integration task. Re-uploading the same PDF hash to the same module is rejected with HTTP 400; the same bytes may be uploaded to a different module.
+
 ### Users
 Seed four students and one lecturer for demonstration. The user list may include role and XP for the demo switcher. Do not expose student identities in lecturer confusion aggregates.
 `GET /api/users` may include the additive `mentor_opt_in` and `is_available` booleans. `PATCH /api/users/{user_id}/mentor-preferences` accepts both booleans for a student:
@@ -132,6 +137,63 @@ Response array:
     "title": "Sample Spaces",
     "content_md": "...",
     "key_terms": ["sample space", "event"]
+  }
+]
+```
+
+### Modules and lecturer PDF documents
+`GET /api/modules`
+
+Returns available modules with stable IDs:
+```json
+[
+  { "id": "probability_statistics", "title": "Probability and Statistics" }
+]
+```
+
+`POST /api/modules/{module_id}/documents`
+
+Accepts `multipart/form-data` fields `file` (PDF), `concept_id` (an existing concept in the module graph), and `lecturer_id` (a seeded lecturer persona). The lecturer ID check is a demo persona check, not authentication. The server generates document and slide IDs; clients must not submit IDs or page numbers. All pages are associated with the submitted concept. Uploaded slides are appended after the module's current slides; `slide_number` is the module ordering and `page_number` is the original 1-based PDF page.
+
+Response (`201 Created`):
+```json
+{
+  "document": {
+    "id": "a server-generated stable document ID",
+    "module_id": "probability_statistics",
+    "concept_id": "pdf",
+    "original_filename": "lecture.pdf",
+    "uploader_id": "lecturer",
+    "file_size": 12345,
+    "page_count": 2,
+    "sha256": "64-character lowercase SHA-256 hex digest",
+    "uploaded_at": "2026-11-29T12:00:00+00:00"
+  },
+  "slides": [
+    { "id": 11, "slide_number": 11, "page_number": 1, "concept_id": "pdf", "title": "lecture.pdf — page 1" },
+    { "id": 12, "slide_number": 12, "page_number": 2, "concept_id": "pdf", "title": "lecture.pdf — page 2" }
+  ]
+}
+```
+
+Re-uploading the same SHA-256 content to the same module returns HTTP 400 and creates no rows. Unknown modules return 404, unsupported concepts return 422, invalid lecturer personas return 400, oversized files return 413, and invalid/encrypted/image-only PDFs return 422. Document/page writes are atomic.
+
+`GET /api/modules/{module_id}/documents`
+
+Returns document metadata and page counts for the module. It never returns the stored PDF bytes. Unknown modules return 404.
+
+```json
+[
+  {
+    "id": "a server-generated stable document ID",
+    "module_id": "probability_statistics",
+    "concept_id": "pdf",
+    "original_filename": "lecture.pdf",
+    "uploader_id": "lecturer",
+    "file_size": 12345,
+    "page_count": 2,
+    "sha256": "64-character lowercase SHA-256 hex digest",
+    "uploaded_at": "2026-11-29T12:00:00+00:00"
   }
 ]
 ```

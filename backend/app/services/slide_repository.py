@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
+from hashlib import sha256
 from typing import Any
+from uuid import uuid4
 
 from app.db import connect
 from app.seed_data import DEMO_MODULE, SLIDES
+from app.services.pdf_extraction_service import ExtractedPdfDocument
+
+
+class DuplicateDocumentError(ValueError):
+    """Raised when a module already contains the same uploaded PDF."""
 
 
 class SlideRepository:
@@ -41,6 +49,114 @@ class SlideRepository:
                     for slide in SLIDES
                 ],
             )
+
+    def list_modules(self) -> list[dict[str, str]]:
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                "SELECT id, title FROM modules ORDER BY id"
+            ).fetchall()
+        return [{"id": row["id"], "title": row["title"]} for row in rows]
+
+    def module_exists(self, module_id: str) -> bool:
+        with connect(self.database_path) as connection:
+            row = connection.execute("SELECT 1 FROM modules WHERE id = ?", (module_id,)).fetchone()
+        return row is not None
+
+    def list_documents(self, module_id: str) -> list[dict[str, Any]]:
+        """List document metadata without returning stored PDF bytes."""
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """SELECT id, module_id, concept_id, original_filename, uploader_id,
+                          file_size, page_count, sha256, uploaded_at
+                   FROM documents WHERE module_id = ? ORDER BY uploaded_at, id""",
+                (module_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_uploaded_document(
+        self,
+        module_id: str,
+        concept_id: str,
+        uploader_id: str,
+        pdf_bytes: bytes,
+        extracted: ExtractedPdfDocument,
+    ) -> dict[str, Any]:
+        """Persist a document and all extracted pages in one transaction.
+
+        Repeated content is rejected per module by SHA-256. BEGIN IMMEDIATE makes
+        the duplicate check and insertion safe against concurrent API uploads.
+        """
+        metadata = extracted.metadata
+        if len(pdf_bytes) != metadata.file_size or sha256(pdf_bytes).hexdigest() != metadata.sha256:
+            raise ValueError("Extracted document metadata does not match the uploaded bytes")
+        if len(extracted.pages) != extracted.total_page_count or [
+            page.page_number for page in extracted.pages
+        ] != list(range(1, extracted.total_page_count + 1)):
+            raise ValueError("Extracted PDF pages do not preserve the source page sequence")
+
+        document_id = str(uuid4())
+        uploaded_at = datetime.now(timezone.utc).isoformat()
+        with connect(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM modules WHERE id = ?", (module_id,)).fetchone() is None:
+                raise KeyError(f"Unknown module: {module_id}")
+            if connection.execute(
+                "SELECT 1 FROM documents WHERE module_id = ? AND sha256 = ?",
+                (module_id, metadata.sha256),
+            ).fetchone() is not None:
+                raise DuplicateDocumentError(
+                    "This PDF has already been uploaded to the selected module."
+                )
+
+            connection.execute(
+                """INSERT INTO documents
+                   (id, module_id, concept_id, original_filename, uploader_id,
+                    file_size, page_count, sha256, uploaded_at, pdf_bytes)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    document_id, module_id, concept_id, metadata.original_filename,
+                    uploader_id, metadata.file_size, extracted.total_page_count,
+                    metadata.sha256, uploaded_at, pdf_bytes,
+                ),
+            )
+            slide_order = int(connection.execute(
+                "SELECT COALESCE(MAX(slide_order), 0) FROM slides WHERE module_id = ?",
+                (module_id,),
+            ).fetchone()[0])
+            created_slides: list[dict[str, Any]] = []
+            for page in extracted.pages:
+                slide_order += 1
+                title = f"{metadata.original_filename} — page {page.page_number}"
+                cursor = connection.execute(
+                    """INSERT INTO slides
+                       (module_id, slide_number, slide_order, concept_id, title,
+                        content_md, key_terms_json, source_type, document_id, page_number)
+                       VALUES (?, ?, ?, ?, ?, ?, '[]', 'uploaded', ?, ?)""",
+                    (
+                        module_id, slide_order, slide_order, concept_id, title,
+                        page.text, document_id, page.page_number,
+                    ),
+                )
+                created_slides.append({
+                    "id": int(cursor.lastrowid),
+                    "slide_number": slide_order,
+                    "page_number": page.page_number,
+                    "concept_id": concept_id,
+                    "title": title,
+                })
+
+        document = {
+            "id": document_id,
+            "module_id": module_id,
+            "concept_id": concept_id,
+            "original_filename": metadata.original_filename,
+            "uploader_id": uploader_id,
+            "file_size": metadata.file_size,
+            "page_count": extracted.total_page_count,
+            "sha256": metadata.sha256,
+            "uploaded_at": uploaded_at,
+        }
+        return {"document": document, "slides": created_slides}
 
     def list_slides(
         self,

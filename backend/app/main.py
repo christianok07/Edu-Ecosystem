@@ -15,6 +15,7 @@ from app.routers.progress import router as progress_router
 from app.routers.users import router as users_router
 from app.routers.slides import router as slides_router
 from app.routers.modules import router as modules_router
+from app.routers.documents import router as documents_router
 from app.routers.demo import router as demo_router
 from app.services.assessment_service import AssessmentService, ProgressService
 from app.services.confusion_service import ConfusionService
@@ -56,6 +57,7 @@ def create_app(
     application.include_router(users_router)
     application.include_router(slides_router)
     application.include_router(modules_router)
+    application.include_router(documents_router)
     application.include_router(demo_router)
     return application
 
