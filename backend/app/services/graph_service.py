@@ -95,7 +95,7 @@ class ConceptGraph:
             if score is not None and score >= MASTERY_THRESHOLD:
                 state = "mastered"
             elif self.is_unlockable(concept_id, mastery):
-                state = "unlocked"
+                state = "in_progress" if score is not None and score > 0 else "unlocked"
             else:
                 state = "locked"
             nodes.append({

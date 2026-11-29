@@ -69,11 +69,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isProgressLoading, setIsProgressLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const studentRequestId = useRef(0);
+  const selectedStudentId = useRef<string | null>(null);
 
   const selectedUser = useMemo(
     () => users.find((u) => u.id === selectedUserId) ?? null,
     [users, selectedUserId]
   );
+  selectedStudentId.current = selectedUser?.role === "student" ? selectedUser.id : null;
 
   const fetchStudentDataForUser = useCallback(async (studentId: string | null) => {
     const requestId = ++studentRequestId.current;
@@ -146,10 +148,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshStudentProgress = useCallback(async () => {
-    await fetchStudentDataForUser(
-      selectedUser?.role === "student" ? selectedUser.id : null
-    );
-  }, [fetchStudentDataForUser, selectedUser?.id, selectedUser?.role]);
+    await fetchStudentDataForUser(selectedStudentId.current);
+  }, [fetchStudentDataForUser]);
 
   const updateMentorPreferences = useCallback(
     async (userId: string, preferences: MentorPreferencesRequest) => {

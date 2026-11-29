@@ -1,6 +1,6 @@
 export type UserRole = "student" | "lecturer";
 
-export type ConceptState = "locked" | "unlocked" | "mastered";
+export type ConceptState = "locked" | "unlocked" | "in_progress" | "mastered";
 
 export type DiagnosisType =
   | "prerequisite_gap"
@@ -125,8 +125,12 @@ export interface StudentBadge {
 export interface StudentProgressResponse {
   user_id: string;
   total_xp: number;
+  is_demo_profile: boolean;
+  has_assessment_activity: boolean;
+  has_peer_help_activity: boolean;
   mastered_concepts: string[];
   unlocked_concepts: string[];
+  in_progress_concepts: string[];
   locked_concepts: string[];
   concepts: StudentConceptProgress[];
   badges: StudentBadge[];

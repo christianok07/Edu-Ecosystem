@@ -37,10 +37,21 @@ def test_skill_tree_has_frontend_fields_and_derived_states(graph: ConceptGraph) 
     nodes = {node["id"]: node for node in payload["nodes"]}
     assert payload["threshold"] == 0.8
     assert nodes["prob_basics"]["state"] == "mastered"
-    assert nodes["pdf"]["state"] == "unlocked"
+    assert nodes["pdf"]["state"] == "in_progress"
     assert nodes["cdf"]["state"] == "locked"
     assert {"source": "pdf", "target": "expected_value"} in payload["edges"]
     assert all("tree_x" in node and "tree_y" in node and "xp_reward" in node for node in nodes.values())
+
+
+def test_in_progress_requires_assessment_mastery_and_mastered_direct_prerequisites(graph: ConceptGraph) -> None:
+    tree = graph.skill_tree({"prob_basics": 0.9, "pdf": 0.35, "cdf": 0.2})
+    nodes = {node["id"]: node for node in tree["nodes"]}
+    assert nodes["pdf"]["state"] == "in_progress"
+    assert nodes["cdf"]["state"] == "locked"
+
+    after_unlock = graph.skill_tree({"prob_basics": 0.9, "pdf": 0.8, "cdf": 0.2})
+    nodes_after_unlock = {node["id"]: node for node in after_unlock["nodes"]}
+    assert nodes_after_unlock["cdf"]["state"] == "in_progress"
 
 
 def test_rejects_cycles() -> None:

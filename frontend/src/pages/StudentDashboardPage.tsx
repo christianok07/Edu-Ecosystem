@@ -29,6 +29,12 @@ const statePresentation = {
     bar: "bg-indigo-500",
     icon: UnlockKeyhole,
   },
+  in_progress: {
+    label: "In progress",
+    badge: "border-sky-200 bg-sky-50 text-sky-800",
+    bar: "bg-sky-500",
+    icon: Clock3,
+  },
   locked: {
     label: "Locked",
     badge: "border-slate-200 bg-slate-100 text-slate-600",
@@ -148,7 +154,7 @@ function ConceptCard({
         <Link
           aria-label={`View ${concept.title} in the skill tree`}
           className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
-          to="/tree"
+          to={`/tree?concept_id=${encodeURIComponent(concept.id)}`}
         >
           <GitBranch aria-hidden="true" className="h-4 w-4" />
           <span className="hidden sm:inline">View Skill Tree</span>
@@ -266,7 +272,7 @@ export function StudentDashboardPage() {
         </div>
       </section>
 
-      <section aria-label="Progress summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="Progress summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard
           detail="Concepts at mastery threshold"
           icon={CheckCircle2}
@@ -280,6 +286,13 @@ export function StudentDashboardPage() {
           label="Unlocked"
           tone="bg-indigo-50 text-indigo-700"
           value={isProgressLoading || !progressReady ? "—" : studentProgress.unlocked_concepts.length}
+        />
+        <StatCard
+          detail="Assessment started; continue toward mastery"
+          icon={Clock3}
+          label="In progress"
+          tone="bg-sky-50 text-sky-700"
+          value={isProgressLoading || !progressReady ? "—" : studentProgress.in_progress_concepts.length}
         />
         <StatCard
           detail="Waiting on prerequisites"
@@ -383,7 +396,11 @@ export function StudentDashboardPage() {
 
       <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs leading-5 text-slate-500">
         <Clock3 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-        <p>Mastery, unlocks, and rewards shown here come from your saved backend progress.</p>
+        <p>
+          {progressReady && studentProgress.is_demo_profile
+            ? `Demo profile: starting XP and mastery include seeded values${studentProgress.has_assessment_activity || studentProgress.has_peer_help_activity ? "; saved assessment and peer-help activity is also reflected" : ". Complete assessments or peer-help interventions to add saved activity"}.`
+            : "Mastery, unlocks, and rewards shown here come from your saved backend progress."}
+        </p>
       </div>
     </div>
   );

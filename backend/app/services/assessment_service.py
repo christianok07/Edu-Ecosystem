@@ -16,6 +16,12 @@ from app.config import (
 from app.db import connect
 from app.services.graph_service import ConceptGraph, build_concept_graph
 from app.services.xp_service import award_xp
+from app.seed_data import DEMO_USERS
+
+
+_DEMO_STUDENT_IDS = {
+    str(user["id"]) for user in DEMO_USERS if user["role"] == "student"
+}
 
 
 class AssessmentService:
@@ -158,7 +164,8 @@ class AssessmentService:
             after_nodes = self.graph.skill_tree(mastery_map)["nodes"]
             newly_unlocked = [
                 node["id"] for node in after_nodes
-                if node["state"] == "unlocked" and before_states.get(node["id"]) == "locked"
+                if node["state"] in {"unlocked", "in_progress"}
+                and before_states.get(node["id"]) == "locked"
             ]
             total_xp = connection.execute("SELECT xp FROM users WHERE id = ?", (user_id,)).fetchone()[0]
 
@@ -197,17 +204,31 @@ class ProgressService:
                 "SELECT badge_id, awarded_at FROM student_badges WHERE user_id = ? ORDER BY badge_id",
                 (student_id,),
             ).fetchall()
+            has_assessment_activity = connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM assessment_results WHERE user_id = ?)",
+                (student_id,),
+            ).fetchone()[0]
+            has_peer_help_activity = connection.execute(
+                """SELECT EXISTS(SELECT 1 FROM peer_help_interventions
+                   WHERE (learner_id = ? OR mentor_id = ?) AND status != 'active')""",
+                (student_id, student_id),
+            ).fetchone()[0]
 
         mastery = {row["concept_id"]: float(row["score"]) for row in rows}
         nodes = self.graph.skill_tree(mastery)["nodes"]
         mastered = [node["id"] for node in nodes if node["state"] == "mastered"]
         unlocked = [node["id"] for node in nodes if node["state"] == "unlocked"]
+        in_progress = [node["id"] for node in nodes if node["state"] == "in_progress"]
         locked = [node["id"] for node in nodes if node["state"] == "locked"]
         return {
             "user_id": student_id,
             "total_xp": user["xp"],
+            "is_demo_profile": student_id in _DEMO_STUDENT_IDS,
+            "has_assessment_activity": bool(has_assessment_activity),
+            "has_peer_help_activity": bool(has_peer_help_activity),
             "mastered_concepts": mastered,
             "unlocked_concepts": unlocked,
+            "in_progress_concepts": in_progress,
             "locked_concepts": locked,
             "concepts": [
                 {"concept_id": node["id"], "mastery": node["mastery"], "state": node["state"]}

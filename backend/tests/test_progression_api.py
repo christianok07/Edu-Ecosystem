@@ -32,6 +32,7 @@ def test_assessment_awards_question_xp_and_first_mastery_bonus_once(tmp_path) ->
         second = client.post("/api/assessments/submit", json={
             "user_id": "alex", "concept_id": "pdf", "answers": _answers("pdf", 4)
         })
+        progress = client.get("/api/students/alex/progress").json()
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["score"] == body["new_mastery"] == 0.8
@@ -41,6 +42,9 @@ def test_assessment_awards_question_xp_and_first_mastery_bonus_once(tmp_path) ->
     assert all(set(item) == {"assessment_id", "correct"} for item in body["results"])
     assert second.status_code == 200
     assert second.json()["xp_earned"] == 0
+    assert progress["is_demo_profile"] is True
+    assert progress["has_assessment_activity"] is True
+    assert {"cdf", "expected_value"} <= set(progress["in_progress_concepts"])
 
 
 def test_progress_returns_xp_mastery_unlocks_and_badges_without_self_reported_mastery(tmp_path) -> None:
@@ -102,6 +106,7 @@ def test_peer_help_routes_reward_only_success_and_show_mentor_badge_in_progress(
         assert started.json()["status"] == "active"
         progress_during = client.get("/api/students/maya/progress").json()
         assert progress_during["total_xp"] == 300  # Assignment alone earns nothing.
+        assert progress_during["has_peer_help_activity"] is False
         completed = client.post(
             f"/api/peer-help/{started.json()['intervention_id']}/complete",
             json={"successful": True},
@@ -114,6 +119,7 @@ def test_peer_help_routes_reward_only_success_and_show_mentor_badge_in_progress(
     assert progress_after["total_xp"] == 340
     assert len(progress_after["badges"]) == 1
     assert progress_after["badges"][0]["badge_id"] == "peer_mentor"
+    assert progress_after["has_peer_help_activity"] is True
 
 
 def test_mentor_preferences_endpoint_is_additive_and_changes_eligibility(tmp_path) -> None:

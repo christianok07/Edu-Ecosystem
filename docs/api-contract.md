@@ -81,7 +81,8 @@ Mentor availability and opt-in are filters, not substitutes for mastery. Current
 ### Skill-tree state
 For each concept:
 - `mastered`: own mastery >= 0.80.
-- `unlocked`: not mastered and every direct prerequisite has >= 0.80 mastery (root nodes are unlocked).
+- `in_progress`: mastery is greater than 0 and below 0.80, and every direct prerequisite is mastered (root nodes qualify).
+- `unlocked`: mastery is missing or 0 and every direct prerequisite has >= 0.80 mastery (root nodes are unlocked).
 - `locked`: at least one direct prerequisite is below 0.80.
 - Include mastery score, state, and graph coordinates if used for rendering.
 - Backend calculates this state; frontend does not reimplement it.
@@ -239,7 +240,7 @@ Response:
   ]
 }
 ```
-`mastery` may be null or 0.0 for unassessed concepts, but unassessed must not be treated as mastered. Choose and consistently implement one representation. `state` is `locked`, `unlocked`, or `mastered`.
+`mastery` may be null or 0.0 for unassessed concepts, but unassessed must not be treated as mastered. `state` is `locked`, `unlocked`, `in_progress`, or `mastered`, derived by the backend from assessment-backed mastery and prerequisites.
 
 ### Confusion submission and intervention
 `POST /api/confusion`
@@ -402,19 +403,26 @@ Response:
 ### Student progress
 `GET /api/students/{student_id}/progress`
 
-Returns the student's total XP, mastered/unlocked/locked concept IDs, per-concept mastery/state, and badges:
+Returns the student's total XP, mastered/unlocked/in-progress/locked concept IDs, per-concept mastery/state, badges, and demo-profile/activity indicators:
 ```json
 {
   "user_id": "alex",
   "total_xp": 120,
+  "is_demo_profile": true,
+  "has_assessment_activity": false,
+  "has_peer_help_activity": false,
   "mastered_concepts": ["prob_basics"],
-  "unlocked_concepts": ["pdf"],
+  "unlocked_concepts": [],
+  "in_progress_concepts": ["pdf"],
   "locked_concepts": ["cdf", "expected_value", "variance"],
-  "concepts": [{ "concept_id": "prob_basics", "mastery": 0.9, "state": "mastered" }],
+  "concepts": [
+    { "concept_id": "prob_basics", "mastery": 0.9, "state": "mastered" },
+    { "concept_id": "pdf", "mastery": 0.55, "state": "in_progress" }
+  ],
   "badges": []
 }
 ```
-Mastery states and unlocks are computed by the backend using assessment-backed mastery and the canonical prerequisite graph.
+Mastery states and unlocks are computed by the backend using assessment-backed mastery and the canonical prerequisite graph. Seeded student personas return `is_demo_profile: true`; their initial XP/mastery are demo baselines. Activity indicators identify saved assessment and completed peer-help activity separately from that seeded baseline.
 
 ### Assessments
 `GET /api/assessments?concept_id=pdf`
