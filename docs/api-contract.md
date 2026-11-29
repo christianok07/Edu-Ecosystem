@@ -40,7 +40,15 @@ This is a DAG with branching. The graph service must support arbitrary DAG trave
 Seed 10 slides, two per concept, with content, key terms and concept links. Seed content should be internally consistent with the concept graph. Seeded and lecturer-uploaded persisted slide content may support explanations; all cited excerpts and their source metadata must be validated against the slide repository.
 
 ### Lecturer PDF uploads
-Phase 8 supports text-based PDF uploads to a module. The lecturer selects an existing concept in that module's supported graph as the document fallback; each page is then classified independently where deterministic evidence is sufficient. This does not add or alter prerequisite edges. The backend stores the original filename, uploader, byte size, page count, SHA-256 hash, timestamp, PDF bytes, and one persisted slide row per source page. Blank pages retain their original page numbers. The upload limit is 10 MiB and 50 pages. Encrypted, malformed, or image-only PDFs are rejected; OCR is not supported.
+Phase 8 supports text-based PDF uploads to a module. The lecturer selects an existing concept in that module's supported graph as the fallback for page classification; each page is then classified independently where deterministic evidence is sufficient. Uploaded pages retain their existing slide IDs, original page references, and AI Tutor citations. In addition, every uploaded document has one separate dynamic learning node with a stable ID derived from its persisted document ID, the original filename without its `.pdf` extension as the visible node title, the generated summary as its description, and its associated page slide IDs. The generated/inferred topic title is analysis metadata, not the visible learning-node title. The original five course concepts and graph edges remain unchanged. The backend stores the original filename, uploader, byte size, page count, SHA-256 hash, timestamp, PDF bytes, and one persisted slide row per source page. Blank pages retain their original page numbers. The upload limit is 10 MiB and 50 pages. Encrypted, malformed, or image-only PDFs are rejected; OCR is not supported.
+
+Document analysis uses the configured Groq provider only when `LLM_PROVIDER=groq`; otherwise a deterministic extractive fallback selects coherent lecture sentences across the document. Both paths require 3–5 complete, readable prose sentences grounded in the supplied pages. Corrupted or insufficient text is stored as `Summary unavailable` with `analysis_source: unavailable` and a lecturer-visible `analysis_diagnostics` reason; raw extracted text is never used as the summary. Diagnostics distinguish missing configuration, authentication failures, rate limits, unavailable model/endpoint, network or timeout failures, malformed/incomplete responses, and grounding/readability rejection without including credentials or raw provider bodies. A fallback is labeled `deterministic`, including a reason when Groq failed or was not selected. The visible learning-node title remains the original filename without `.pdf`; an analysis topic title is metadata only. Uploading/viewing never awards mastery or XP.
+
+Uploaded-document assessments are created only when grounded questions pass validation. Groq questions have four distinct lecture-related choices, a non-generic topic-specific stem, one validated correct answer, and a verbatim supporting excerpt whose PDF page number is derived from stored page text. Rejected candidates produce a lecturer-visible diagnostic; no invalid questions are persisted. Deterministic mode does not create uploaded-document assessment questions because a safe, non-copying understanding question cannot be guaranteed by the extractive fallback; assessment generation is reported unavailable until Groq returns a valid question. Generic legacy questions without verifiable evidence are retired using an additive `is_active` flag. Retirement preserves assessment results and earned XP while removing those questions from listing and submission. Seeded concept assessments remain active and unchanged. `GET /api/assessments` continues to omit correct answers and supporting evidence.
+
+`POST /api/modules/{module_id}/documents/{document_id}/regenerate-analysis` accepts multipart field `lecturer_id` for a seeded lecturer persona. It reanalyzes the persisted page text and returns `{ document_id, summary, analysis_source, analysis_diagnostics, assessment_diagnostics, assessment_status, assessment_count }`. It does not re-upload or alter the PDF, slides, filename, graph relationships, mastery, assessment results, XP, or confusion history. Invalid legacy summaries are replaced at initialization with `Summary unavailable` plus a diagnostic reason. If assessment results exist, history is retained; invalid legacy questions are deactivated and not replaced, while valid attempted questions remain active. Otherwise unattempted questions are atomically replaced with newly validated questions. An unavailable assessment returns count zero and cannot be submitted for mastery or XP.
+
+Document prerequisite links are persisted as either `suggested` or `confirmed`. Suggestions require textual evidence of dependency; upload order and filenames are not evidence. Suggested links are shown separately and do not affect unlocking. Only lecturer-confirmed links enter the operational prerequisite DAG and gate dependent learning nodes. Confirmation rejects cycles. New uploads may add suggestions but do not replace confirmed links.
 
 Seeded slide response fields remain unchanged. `GET /api/slides` and the AI Tutor use persisted seeded and uploaded slides. Re-uploading the same PDF hash to the same module is rejected with HTTP 400; the same bytes may be uploaded to a different module.
 
@@ -169,7 +177,7 @@ Returns available modules with stable IDs:
 
 `POST /api/modules/{module_id}/documents`
 
-Accepts `multipart/form-data` fields `file` (PDF), `concept_id` (an existing concept in the module graph, used as the fallback page classification), and `lecturer_id` (a seeded lecturer persona). The lecturer ID check is a demo persona check, not authentication. The server generates document and slide IDs; clients must not submit IDs or page numbers. Each page is classified deterministically from its extracted text and supported concept vocabulary; short continuation fragments may inherit a nearby confidently classified page, including across a short run of continuation pages. Ambiguous pages retain the submitted concept. The classifier recognizes Probability Basics topics including axioms, sample spaces, classical, geometric, and conditional probability. The filename is not classification evidence, and probability wording alone or a bare `PDF` abbreviation does not identify the probability-density concept. This is a small rule-based classifier for the seeded graph: terminology outside its supported signals or genuinely ambiguous pages can retain an incorrect lecturer fallback and should be reviewed. The document retains the submitted concept while each slide stores its own assigned concept. Uploaded slides are appended after the module's current slides; `slide_number` is the module ordering and `page_number` is the original 1-based PDF page.
+Accepts `multipart/form-data` fields `file` (PDF), `concept_id` (an existing seeded concept, used as the fallback page classification), and `lecturer_id` (a seeded lecturer persona). The lecturer ID check is a demo persona check, not authentication. The server generates document, learning-concept, and slide IDs; clients must not submit IDs or page numbers. Each page is classified deterministically from its extracted text and supported concept vocabulary; short continuation fragments may inherit a nearby confidently classified page, including across a short run of continuation pages. Ambiguous pages retain the submitted concept. The classifier recognizes Probability Basics topics including axioms, sample spaces, classical, geometric, and conditional probability. The filename is not classification evidence, and probability wording alone or a bare `PDF` abbreviation does not identify the probability-density concept. This is a small rule-based classifier for the seeded graph: terminology outside its supported signals or genuinely ambiguous pages can retain an incorrect lecturer fallback and should be reviewed. The document retains the submitted concept while each slide stores its own assigned concept. Uploaded slides are appended after the module's current slides; `slide_number` is the module ordering and `page_number` is the original 1-based PDF page. The response also includes `learning_concept_id`, `topic_title`, `summary`, `analysis_source`, and prerequisite relationships.
 
 Response (`201 Created`):
 ```json
@@ -183,7 +191,12 @@ Response (`201 Created`):
     "file_size": 12345,
     "page_count": 2,
     "sha256": "64-character lowercase SHA-256 hex digest",
-    "uploaded_at": "2026-11-29T12:00:00+00:00"
+    "uploaded_at": "2026-11-29T12:00:00+00:00",
+    "learning_concept_id": "uploaded_stable_document_uuid",
+    "topic_title": "Extractive topic title from the lecture text",
+    "summary": "A concise analysis based on available document text.",
+    "analysis_source": "deterministic",
+    "prerequisite_relationships": []
   },
   "slides": [
     { "id": 11, "slide_number": 11, "page_number": 1, "concept_id": "pdf", "title": "lecture.pdf — page 1" },
@@ -192,7 +205,7 @@ Response (`201 Created`):
 }
 ```
 
-Re-uploading the same SHA-256 content to the same module returns HTTP 400 and creates no rows. Unknown modules return 404, unsupported concepts return 422, invalid lecturer personas return 400, oversized files return 413, and invalid/encrypted/image-only PDFs return 422. Document/page writes are atomic.
+Re-uploading the same SHA-256 content to the same module returns HTTP 400 and creates no rows. Unknown modules return 404, unsupported concepts return 422, invalid lecturer personas return 400, oversized files return 413, and invalid/encrypted/image-only PDFs return 422. Document/page/learning-node/assessment writes are atomic.
 
 `POST /api/modules/{module_id}/documents/{document_id}/reclassify`
 
@@ -201,6 +214,10 @@ Accepts `multipart/form-data` with `lecturer_id` (a seeded lecturer persona). It
 `GET /api/modules/{module_id}/documents`
 
 Returns document metadata and page counts for the module. It never returns the stored PDF bytes. Unknown modules return 404.
+
+`PATCH /api/modules/{module_id}/prerequisites/{edge_id}/confirm`
+
+Accepts JSON `{ "lecturer_id": "lecturer" }` for a seeded lecturer persona. Confirms one suggested document prerequisite; a confirmed relationship enters the student DAG and affects unlocks. Returns relationship metadata (`edge_id`, prerequisite/dependent document and concept IDs/titles, `status`, `source`, and evidence). Unknown module/edge returns 404, invalid persona returns 400, and a cycle returns 422. This demo identity check is not production authentication.
 
 ```json
 [
@@ -213,7 +230,12 @@ Returns document metadata and page counts for the module. It never returns the s
     "file_size": 12345,
     "page_count": 2,
     "sha256": "64-character lowercase SHA-256 hex digest",
-    "uploaded_at": "2026-11-29T12:00:00+00:00"
+    "uploaded_at": "2026-11-29T12:00:00+00:00",
+    "learning_concept_id": "uploaded_stable_document_uuid",
+    "topic_title": "Extractive topic title from the lecture text",
+    "summary": "A concise analysis based on available document text.",
+    "analysis_source": "deterministic",
+    "prerequisite_relationships": []
   }
 ]
 ```
@@ -240,7 +262,7 @@ Response:
   ]
 }
 ```
-`mastery` may be null or 0.0 for unassessed concepts, but unassessed must not be treated as mastered. `state` is `locked`, `unlocked`, `in_progress`, or `mastered`, derived by the backend from assessment-backed mastery and prerequisites.
+`mastery` may be null or 0.0 for unassessed concepts, but unassessed must not be treated as mastered. `state` is `locked`, `unlocked`, `in_progress`, or `mastered`, derived by the backend from assessment-backed mastery and confirmed prerequisites. Uploaded learning nodes add `source_type: uploaded`, `document_id`, `module_id`, `slide_ids`, and `analysis_source` fields to the normal concept node. Their `title` is the original PDF filename with only the `.pdf` extension removed; their `summary` remains the document analysis. Confirmed prerequisites appear in `edges`. If suggestions exist, an additive `suggested_edges` array includes `edge_id`, `source`, `target`, `source_type`, and evidence; suggestions do not affect node state until confirmed and are not drawn as skill-tree connections.
 
 ### Confusion submission and intervention
 `POST /api/confusion`
@@ -320,6 +342,8 @@ Aggregates only. Do not include user IDs or individual event payloads. The simul
 
 ### Lecturer dashboard
 `GET /api/dashboard/summary`
+
+Optional `document_id` filters confusion aggregates to slide IDs belonging to that uploaded PDF. Unknown document IDs return 404. The response contains only aggregate counts.
 
 Response shape:
 ```json
@@ -477,9 +501,9 @@ This example is illustrative. The implementation specifies result-item fields in
 
 Request:
 ```json
-{ "count": 20 }
+{ "count": 20, "document_id": "optional uploaded document ID" }
 ```
-`count` is optional, defaults to 20, and must be between 0 and 20. Each run replaces the prior generated classroom batch, uses that many distinct hidden simulation personas, and persists ordinary confusion-event rows with `is_simulated = 1`. This makes repeated runs predictable and avoids duplicate accumulation. The personas are excluded from `/api/users`, peer matching, mentor-preference updates, and cohort mastery. Their deterministic assessment-backed mock profiles produce both current-topic confusion and prerequisite-gap reports.
+`count` is optional, defaults to 20, and must be between 0 and 20. Each run replaces the prior generated classroom batch, uses that many distinct hidden simulation personas, and persists ordinary confusion-event rows with `is_simulated = 1`. When `document_id` is supplied, reports use the uploaded document's dynamic learning concept and actual persisted page slide IDs in stable page order. Diagnosis uses only confirmed prerequisite edges; a document with no confirmed prerequisites produces no synthetic prerequisite gap. Replays replace prior generated rows. The personas are excluded from `/api/users`, peer matching, mentor-preference updates, and cohort mastery.
 
 Response includes `added_events`, `simulated_students`, and the updated `pulse`. Existing seeded demo events remain in the pulse and are marked simulated.
 

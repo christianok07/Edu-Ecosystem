@@ -1,6 +1,6 @@
 """Repeatable demo-data controls."""
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from app.schemas import SimulateConfusionRequest
 from app.services.confusion_service import ConfusionService
@@ -15,7 +15,12 @@ def simulate_confusion(
     payload: SimulateConfusionRequest = Body(default=SimulateConfusionRequest()),
 ) -> dict:
     service: ConfusionService = request.app.state.confusion_service
-    return service.simulate_confusion(payload.count)
+    try:
+        return service.simulate_confusion(payload.count, payload.document_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error).strip("'")) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post("/reset")

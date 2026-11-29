@@ -42,6 +42,10 @@ function formatDate(value: string): string {
     : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+function documentTitle(filename: string): string {
+  return filename.replace(/\.pdf$/i, "");
+}
+
 export function LecturerDashboardPage() {
   const { selectedUser } = useAppContext();
   const isLecturer = selectedUser?.role === "lecturer";
@@ -56,6 +60,8 @@ export function LecturerDashboardPage() {
   const [isLoadingDocuments, setIsLoadingDocuments] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [reclassifyingId, setReclassifyingId] = useState<string | null>(null);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [confirmingEdgeId, setConfirmingEdgeId] = useState<number | null>(null);
   const [moduleError, setModuleError] = useState<string | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -63,6 +69,7 @@ export function LecturerDashboardPage() {
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
   const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
   const [simulationAction, setSimulationAction] = useState<"simulate" | "clear" | null>(null);
+  const [simulationDocumentId, setSimulationDocumentId] = useState("all");
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [simulationMessage, setSimulationMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -76,13 +83,14 @@ export function LecturerDashboardPage() {
     setIsLoadingAnalytics(true);
     setAnalyticsError(null);
     try {
-      setDashboardSummary(await apiClient.getDashboardSummary());
+      const documentFilter = simulationDocumentId === "all" ? undefined : simulationDocumentId;
+      setDashboardSummary(await apiClient.getDashboardSummary(documentFilter));
     } catch (error) {
       setAnalyticsError(messageFor(error, "Could not load lecturer analytics."));
     } finally {
       setIsLoadingAnalytics(false);
     }
-  }, []);
+  }, [simulationDocumentId]);
 
   useEffect(() => {
     void refreshAnalytics();
@@ -94,8 +102,9 @@ export function LecturerDashboardPage() {
     setSimulationMessage(null);
     setSimulationAction("simulate");
     try {
-      const result = await apiClient.simulateConfusion(20);
-      setSimulationMessage(`Recorded ${result.added_events} confusion reports from ${result.simulated_students} distinct demo students.`);
+      const selectedDocument = documents.find((document) => document.id === simulationDocumentId);
+      const result = await apiClient.simulateConfusion(20, selectedDocument?.id);
+      setSimulationMessage(`Recorded ${result.added_events} reports from ${result.simulated_students} distinct demo students${selectedDocument ? ` on ${selectedDocument.original_filename}` : " across the seeded lecture"}.`);
       await refreshAnalytics();
     } catch (error) {
       setAnalyticsError(messageFor(error, "The classroom simulation could not be run."));
@@ -122,6 +131,7 @@ export function LecturerDashboardPage() {
 
   useEffect(() => {
     setIsUploading(false);
+    setSimulationDocumentId("all");
     setReclassifyingId(null);
     setActionError(null);
     setSuccessMessage(null);
@@ -271,6 +281,53 @@ export function LecturerDashboardPage() {
     }
   }
 
+  async function handleRegenerateAnalysis(document: DocumentMetadata) {
+    if (!moduleId || !lecturerId || !isLecturer) return;
+    const selectedModule = moduleId;
+    const selectedLecturer = lecturerId;
+    setActionError(null);
+    setSuccessMessage(null);
+    setRegeneratingId(document.id);
+    try {
+      const result = await apiClient.regenerateDocumentAnalysis(selectedModule, document.id, selectedLecturer);
+      if (!contextIsCurrent(selectedModule, selectedLecturer)) return;
+      const assessmentMessage = result.assessment_status === "preserved_existing_progress"
+        ? " Existing assessment questions and progress were preserved."
+        : result.assessment_count > 0
+          ? ` ${result.assessment_count} grounded assessment question${result.assessment_count === 1 ? "" : "s"} available.`
+          : " Assessment unavailable because lecture evidence was insufficient.";
+      const sourceMessage = result.analysis_source === "groq" ? "Groq summary generated" : result.analysis_source === "deterministic" ? "Deterministic extractive fallback saved" : "Summary unavailable";
+      const diagnostics = [result.analysis_diagnostics, result.assessment_diagnostics].filter(Boolean).join(" ");
+      setSuccessMessage(`${document.original_filename}: ${sourceMessage}.${assessmentMessage}${diagnostics ? ` ${diagnostics}` : ""}`);
+      await refreshDocuments(selectedModule, selectedLecturer);
+    } catch (error) {
+      if (contextIsCurrent(selectedModule, selectedLecturer)) setActionError(messageFor(error, "Analysis could not be regenerated."));
+    } finally {
+      if (contextIsCurrent(selectedModule, selectedLecturer)) setRegeneratingId(null);
+    }
+  }
+
+  async function handleConfirmPrerequisite(edgeId: number) {
+    if (!moduleId || !lecturerId || !isLecturer) return;
+    const selectedModule = moduleId;
+    const selectedLecturer = lecturerId;
+    setActionError(null);
+    setSuccessMessage(null);
+    setConfirmingEdgeId(edgeId);
+    try {
+      await apiClient.confirmDocumentPrerequisite(selectedModule, edgeId, selectedLecturer);
+      if (!contextIsCurrent(selectedModule, selectedLecturer)) return;
+      setSuccessMessage("Prerequisite confirmed. It will now be used by student unlock rules.");
+      await refreshDocuments(selectedModule, selectedLecturer);
+    } catch (error) {
+      if (contextIsCurrent(selectedModule, selectedLecturer)) {
+        setActionError(messageFor(error, "The prerequisite could not be confirmed."));
+      }
+    } finally {
+      if (contextIsCurrent(selectedModule, selectedLecturer)) setConfirmingEdgeId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -412,13 +469,23 @@ export function LecturerDashboardPage() {
             {documents.map((document) => (
               <li key={document.id} className="flex flex-col gap-3 py-4 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-900">{document.original_filename}</p>
+                  <p className="break-words text-sm font-semibold text-slate-900">{documentTitle(document.original_filename)}</p>
+                  {document.summary && <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-600">{document.summary}</p>}
                   <p className="mt-1 text-xs text-slate-500">
                     {document.page_count} page{document.page_count === 1 ? "" : "s"} · Uploaded {formatDate(document.uploaded_at)}
                   </p>
+                  <p className="mt-1 text-[11px] text-slate-500">Summary source: {document.analysis_source === "groq" ? "Groq generated" : document.analysis_source === "deterministic" ? "Deterministic fallback" : "Unavailable"}</p>
+                  {document.analysis_diagnostics && <p className="mt-1 max-w-2xl text-[11px] leading-4 text-amber-800">{document.analysis_diagnostics}</p>}
                   <p className="mt-1 text-xs text-slate-500">
                     Fallback: {CONCEPT_TITLES[document.concept_id] ?? document.concept_id}
                   </p>
+                  {(document.prerequisite_relationships ?? []).filter((edge) => edge.dependent_document_id === document.id).map((edge) => (
+                    <div key={edge.edge_id} className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950">
+                      <p><strong>{edge.status === "confirmed" ? "Confirmed prerequisite" : "Suggested prerequisite"}:</strong> {edge.prerequisite_title} → {edge.dependent_title}</p>
+                      {edge.evidence && <p className="mt-1 text-amber-900">Evidence: {edge.evidence}</p>}
+                      {edge.status === "suggested" && isLecturer && <button type="button" onClick={() => void handleConfirmPrerequisite(edge.edge_id)} disabled={confirmingEdgeId !== null || isLoadingDocuments} className="mt-2 rounded-md border border-amber-300 bg-white px-2.5 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50">{confirmingEdgeId === edge.edge_id ? "Confirming…" : "Confirm prerequisite"}</button>}
+                    </div>
+                  ))}
                 </div>
                 <button
                   type="button"
@@ -431,6 +498,20 @@ export function LecturerDashboardPage() {
                     : <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
                   {reclassifyingId === document.id ? "Reclassifying…" : "Reclassify pages"}
                 </button>
+                <div className="flex shrink-0 flex-col gap-2 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => void handleRegenerateAnalysis(document)}
+                    disabled={!isLecturer || isLoadingDocuments || isUploading || regeneratingId !== null}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {regeneratingId === document.id ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
+                    {regeneratingId === document.id ? "Regenerating…" : "Regenerate summary & assessment"}
+                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    Assessment: {document.assessment_count ? `${document.assessment_count} question${document.assessment_count === 1 ? "" : "s"} (${document.assessment_source ?? "source unavailable"})` : "Unavailable"}
+                  </span>
+                </div>
               </li>
             ))}
           </ul>
@@ -449,7 +530,15 @@ export function LecturerDashboardPage() {
               <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-600">Create a repeatable 20-student classroom run, then inspect anonymous concept and slide aggregates from persisted confusion records.</p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2 sm:shrink-0">
+          <div className="flex flex-col gap-3 sm:shrink-0">
+            <label className="text-xs font-semibold text-slate-700">
+              PDF for this classroom run
+              <select value={simulationDocumentId} onChange={(event) => setSimulationDocumentId(event.target.value)} disabled={!isLecturer || simulationAction !== null} className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-800 sm:min-w-64">
+                <option value="all">Seeded Probability &amp; Statistics lecture</option>
+                {documents.map((document) => <option key={document.id} value={document.id}>{document.original_filename}</option>)}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => void handleSimulateClassroom()} disabled={!isLecturer || simulationAction !== null} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300">
               {simulationAction === "simulate" ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Play aria-hidden="true" className="h-4 w-4" />}
               Simulate 20 students
@@ -461,12 +550,14 @@ export function LecturerDashboardPage() {
             <button type="button" onClick={() => void refreshAnalytics()} disabled={isLoadingAnalytics || simulationAction !== null} aria-label="Refresh lecturer analytics" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50">
               <RefreshCw aria-hidden="true" className={`h-4 w-4 ${isLoadingAnalytics ? "animate-spin" : ""}`} />Refresh
             </button>
+            </div>
           </div>
         </div>
 
         <div className="space-y-5 p-5 sm:p-6">
           {!isLecturer && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Select the lecturer persona to run the classroom demo controls.</p>}
-          <p className="text-xs leading-5 text-slate-500">Simulation runs replace the previous generated batch. Clearing removes only generated classroom events; the five seeded demo reports remain. Genuine reports and student progress are retained.</p>
+          <p className="text-xs leading-5 text-slate-500">Simulation runs replace the previous generated batch. For an uploaded PDF, all 20 reports use actual page slide IDs and the document learning node; only confirmed prerequisite edges can create prerequisite gaps. Clearing removes only generated classroom events; seeded and genuine reports, student progress, uploaded PDFs and slides are retained.</p>
+          {simulationDocumentId !== "all" && <p className="text-xs font-semibold text-indigo-800">Hotspots below are filtered to the selected uploaded PDF. Counts remain aggregated; no student identities are shown.</p>}
           {simulationMessage && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{simulationMessage}</p>}
           {analyticsError && <p role="alert" className="flex gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />{analyticsError}</p>}
 

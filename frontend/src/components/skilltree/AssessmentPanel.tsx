@@ -93,6 +93,12 @@ export function AssessmentPanel({
         <p className="mt-5 flex items-center gap-2 text-sm text-slate-500"><LoaderCircle className="h-4 w-4 animate-spin" />Loading assessment…</p>
       ) : error && questions.length === 0 ? (
         <p role="alert" className="mt-4 flex gap-2 rounded-xl bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="h-4 w-4 shrink-0" />{error}</p>
+      ) : questions.length === 0 ? (
+        <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-5 text-amber-900">
+          {concept.source_type === "uploaded"
+            ? "Assessment unavailable: the extracted lecture text did not support a reliable, grounded quiz. No mastery or XP can be earned for this document yet."
+            : "No assessment questions are available for this concept."}
+        </p>
       ) : (
         <form onSubmit={(event) => void submit(event)} className="mt-5 space-y-5">
           {questions.map((question, index) => (

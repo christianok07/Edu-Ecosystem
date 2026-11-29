@@ -50,6 +50,49 @@ class ConceptGraph:
         self.graph.add_edges_from(edges)
         if not nx.is_directed_acyclic_graph(self.graph):
             raise ValueError("Concept prerequisite graph must be a directed acyclic graph")
+        self.suggested_edges: list[dict[str, Any]] = []
+
+    def load_uploaded_curriculum(
+        self,
+        concepts: list[Mapping[str, Any]],
+        confirmed_edges: list[Mapping[str, Any]],
+        suggested_edges: list[Mapping[str, Any]],
+    ) -> None:
+        """Replace document-backed nodes and relationships without touching seeded graph data."""
+        uploaded_ids = [
+            concept_id for concept_id, attributes in self.graph.nodes(data=True)
+            if attributes.get("source_type") == "uploaded"
+        ]
+        self.graph.remove_nodes_from(uploaded_ids)
+        for concept in concepts:
+            concept_id = str(concept["id"])
+            if concept_id in self.graph:
+                raise ValueError(f"Uploaded concept collides with a seeded concept: {concept_id}")
+            attributes = {key: value for key, value in concept.items() if key != "id"}
+            attributes["source_type"] = "uploaded"
+            self.graph.add_node(concept_id, **attributes)
+
+        for edge in confirmed_edges:
+            prerequisite_id = str(edge["prerequisite_id"])
+            dependent_id = str(edge["dependent_id"])
+            if prerequisite_id == dependent_id or prerequisite_id not in self.graph or dependent_id not in self.graph:
+                raise ValueError("Uploaded prerequisite relationship has invalid endpoints")
+            if nx.has_path(self.graph, dependent_id, prerequisite_id):
+                raise ValueError("Uploaded prerequisite relationships must remain acyclic")
+            self.graph.add_edge(prerequisite_id, dependent_id)
+        if not nx.is_directed_acyclic_graph(self.graph):
+            raise ValueError("Concept prerequisite graph must be a directed acyclic graph")
+        self.suggested_edges = [
+            {
+                "edge_id": int(edge["edge_id"]),
+                "source": str(edge["prerequisite_id"]),
+                "target": str(edge["dependent_id"]),
+                "source_type": str(edge["source"]),
+                "evidence": str(edge["evidence"]),
+            }
+            for edge in suggested_edges
+            if edge["prerequisite_id"] in self.graph and edge["dependent_id"] in self.graph
+        ]
 
     def _require_concept(self, concept_id: str) -> None:
         if concept_id not in self.graph:
@@ -90,8 +133,24 @@ class ConceptGraph:
         """Return the graph payload shape required by GET /api/concepts/graph."""
         mastery = mastery or {}
         nodes = []
+        topological = list(nx.lexicographical_topological_sort(self.graph))
+        depth: dict[str, int] = {}
+        for concept_id in topological:
+            parents = list(self.graph.predecessors(concept_id))
+            depth[concept_id] = max((depth[parent] + 1 for parent in parents), default=0)
+        by_layer: dict[int, list[str]] = {}
+        for concept_id in topological:
+            by_layer.setdefault(depth[concept_id], []).append(concept_id)
+        max_layer = max(by_layer, default=0)
+        positions: dict[str, tuple[float, float]] = {}
+        for layer, concept_ids in by_layer.items():
+            x = 0.08 + 0.84 * layer / max_layer if max_layer else 0.5
+            for index, concept_id in enumerate(concept_ids):
+                positions[concept_id] = (x, (index + 1) / (len(concept_ids) + 1))
         for concept_id, attributes in self.graph.nodes(data=True):
             score = mastery.get(concept_id)
+            if score is None and attributes.get("source_type") == "uploaded":
+                score = 0.0
             if score is not None and score >= MASTERY_THRESHOLD:
                 state = "mastered"
             elif self.is_unlockable(concept_id, mastery):
@@ -103,12 +162,17 @@ class ConceptGraph:
                 **attributes,
                 "mastery": score,
                 "state": state,
+                "tree_x": positions[concept_id][0],
+                "tree_y": positions[concept_id][1],
             })
         edges = [
             {"source": source, "target": target}
             for source, target in sorted(self.graph.edges())
         ]
-        return {"threshold": MASTERY_THRESHOLD, "nodes": nodes, "edges": edges}
+        response = {"threshold": MASTERY_THRESHOLD, "nodes": nodes, "edges": edges}
+        if self.suggested_edges:
+            response["suggested_edges"] = list(self.suggested_edges)
+        return response
 
 
 def build_concept_graph() -> ConceptGraph:

@@ -124,24 +124,45 @@ class ConfusionService:
         self.slide_repository.seed_demo_content()
         self.bridge.set_source_slides(self.slide_repository.get_all_slides())
 
-    def simulate_confusion(self, count: int = 20) -> dict[str, Any]:
-        """Replace the classroom batch with one deterministic report per demo attendee."""
+    def simulate_confusion(self, count: int = 20, document_id: str | None = None) -> dict[str, Any]:
+        """Replace the batch with one deterministic report per attendee, optionally on a PDF."""
         if count < 0 or count > len(DEMO_CLASSROOM_STUDENTS):
             raise ValueError(f"count must be between 0 and {len(DEMO_CLASSROOM_STUDENTS)}")
 
-        reports = (
-            (1, "prob_basics", "sample space"), (2, "prob_basics", "complement rule"),
-            (3, "pdf", "probability density"), (4, "pdf", "uniform distribution"),
-            (5, "cdf", "cumulative probability"), (6, "cdf", "F(x)"),
-            (7, "expected_value", "weighted average"), (8, "expected_value", "expected value"),
-            (9, "variance", "spread"), (10, "variance", "squared deviation"),
-        )
+        document = None
+        document_slides: list[dict[str, Any]] = []
+        if document_id is not None:
+            document = next((item for module in self.slide_repository.list_modules()
+                             for item in self.slide_repository.list_documents(module["id"])
+                             if str(item["id"]) == document_id), None)
+            if document is None:
+                raise KeyError(f"Unknown uploaded document: {document_id}")
+            document_slides = self.slide_repository.list_document_slides(document_id)
+            target_concept = str(document.get("learning_concept_id") or "")
+            if not document_slides or target_concept not in self.graph.graph:
+                raise ValueError("The uploaded PDF has no persisted pages or learning node to simulate.")
+        else:
+            reports = (
+                (1, "prob_basics", "sample space"), (2, "prob_basics", "complement rule"),
+                (3, "pdf", "probability density"), (4, "pdf", "uniform distribution"),
+                (5, "cdf", "cumulative probability"), (6, "cdf", "F(x)"),
+                (7, "expected_value", "weighted average"), (8, "expected_value", "expected value"),
+                (9, "variance", "spread"), (10, "variance", "squared deviation"),
+            )
         with connect(self.database_path) as connection:
             connection.execute(
                 "DELETE FROM confusion_events WHERE is_simulated = 1 AND event_key LIKE 'demo-sim-%'"
             )
             for index, student in enumerate(DEMO_CLASSROOM_STUDENTS[:count]):
-                slide_id, concept_id, highlighted_term = reports[index % len(reports)]
+                if document is not None:
+                    slide = document_slides[index % len(document_slides)]
+                    slide_id = int(slide["id"])
+                    concept_id = str(document["learning_concept_id"])
+                    highlighted_term = None
+                    event_key = f"demo-sim-pdf-{document_id}-{index + 1:02d}"
+                else:
+                    slide_id, concept_id, highlighted_term = reports[index % len(reports)]
+                    event_key = f"demo-sim-{index + 1:02d}"
                 user_id = str(student["id"])
                 diagnosis = self._diagnose_from_connection(connection, user_id, concept_id)
                 connection.execute(
@@ -150,13 +171,14 @@ class ConfusionService:
                         diagnosis_type, is_simulated, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
                     (
-                        f"demo-sim-{index + 1:02d}", user_id, slide_id,
+                        event_key, user_id, slide_id,
                         concept_id, highlighted_term, diagnosis["type"],
                         "2026-01-01T12:00:00+00:00",
                     ),
                 )
 
-        return {"added_events": count, "simulated_students": count, "pulse": self.pulse()}
+        return {"added_events": count, "simulated_students": count,
+                "document_id": document_id, "pulse": self.pulse()}
 
     def reset_simulated_confusion(self) -> dict[str, Any]:
         """Clear generated classroom events, preserving seed reports and student data."""
@@ -498,7 +520,14 @@ class ConfusionService:
             ],
         }
 
-    def dashboard_summary(self) -> dict[str, Any]:
+    def dashboard_summary(self, document_id: str | None = None) -> dict[str, Any]:
+        document_slide_ids: set[int] | None = None
+        if document_id is not None:
+            docs = [item for module in self.slide_repository.list_modules()
+                    for item in self.slide_repository.list_documents(module["id"])]
+            if not any(str(item["id"]) == document_id for item in docs):
+                raise KeyError(f"Unknown uploaded document: {document_id}")
+            document_slide_ids = {int(slide["id"]) for slide in self.slide_repository.list_document_slides(document_id)}
         with connect(self.database_path) as connection:
             event_rows = connection.execute(
                 """SELECT slide_id, concept_id, highlighted_term, diagnosis_type, user_id, is_simulated
@@ -511,6 +540,8 @@ class ConfusionService:
                      AND sm.evidence_source = 'assessment'"""
             ).fetchall()
 
+        if document_slide_ids is not None:
+            event_rows = [row for row in event_rows if row["slide_id"] in document_slide_ids]
         slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None)
         concept_counts = Counter(row["concept_id"] for row in event_rows)
         simulated_slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None and row["is_simulated"])

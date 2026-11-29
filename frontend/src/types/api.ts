@@ -69,6 +69,27 @@ export interface DocumentMetadata {
   page_count: number;
   sha256: string;
   uploaded_at: string;
+  learning_concept_id?: string | null;
+  topic_title?: string;
+  summary?: string;
+  analysis_source?: "groq" | "deterministic" | "unavailable";
+  analysis_diagnostics?: string;
+  assessment_count?: number;
+  assessment_source?: "groq" | "deterministic" | "seeded" | null;
+  prerequisite_relationships?: DocumentPrerequisite[];
+}
+
+export interface DocumentPrerequisite {
+  edge_id: number;
+  prerequisite_document_id: string;
+  prerequisite_concept_id: string;
+  prerequisite_title: string;
+  dependent_document_id: string;
+  dependent_concept_id: string;
+  dependent_title: string;
+  status: "suggested" | "confirmed";
+  source: "groq" | "deterministic" | "lecturer";
+  evidence: string;
 }
 
 export interface UploadedSlideSummary {
@@ -89,6 +110,16 @@ export interface ReclassifiedDocumentResponse {
   slides: UploadedSlideSummary[];
 }
 
+export interface RegeneratedDocumentAnalysisResponse {
+  document_id: string;
+  summary: string;
+  analysis_source: "groq" | "deterministic" | "unavailable";
+  analysis_diagnostics: string;
+  assessment_diagnostics: string;
+  assessment_status: string;
+  assessment_count: number;
+}
+
 export interface GraphNode {
   id: string;
   title: string;
@@ -98,6 +129,11 @@ export interface GraphNode {
   tree_y: number;
   mastery: number | null;
   state: ConceptState;
+  source_type?: "seed" | "uploaded";
+  document_id?: string;
+  module_id?: string;
+  slide_ids?: number[];
+  analysis_source?: "groq" | "deterministic" | "unavailable";
 }
 
 export interface GraphEdge {
@@ -105,10 +141,19 @@ export interface GraphEdge {
   target: string;
 }
 
+export interface SuggestedGraphEdge {
+  edge_id: number;
+  source: string;
+  target: string;
+  source_type: "groq" | "deterministic" | "lecturer";
+  evidence: string;
+}
+
 export interface ConceptGraphResponse {
   threshold: number;
   nodes: GraphNode[];
   edges: GraphEdge[];
+  suggested_edges?: SuggestedGraphEdge[];
 }
 
 export interface StudentConceptProgress {
@@ -341,6 +386,7 @@ export interface AssessmentSubmitResponse {
 export interface SimulateConfusionResponse {
   added_events: number;
   simulated_students: number;
+  document_id?: string | null;
   pulse: ConfusionPulseResponse;
 }
 

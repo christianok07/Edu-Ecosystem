@@ -65,10 +65,30 @@ def initialize_database(database_path: str | Path) -> None:
                 uploaded_at TEXT NOT NULL,
                 pdf_bytes BLOB NOT NULL CHECK (
                     length(pdf_bytes) = file_size AND length(pdf_bytes) <= {MAX_PDF_UPLOAD_BYTES}
-                )
+                ),
+                learning_concept_id TEXT,
+                topic_title TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                analysis_source TEXT NOT NULL DEFAULT 'unavailable',
+                analysis_diagnostics TEXT NOT NULL DEFAULT ''
             );
 
             CREATE INDEX IF NOT EXISTS idx_documents_module ON documents(module_id);
+
+            CREATE TABLE IF NOT EXISTS document_prerequisites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                module_id TEXT NOT NULL REFERENCES modules(id),
+                prerequisite_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                dependent_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                status TEXT NOT NULL CHECK (status IN ('suggested', 'confirmed')),
+                source TEXT NOT NULL CHECK (source IN ('groq', 'deterministic', 'lecturer')),
+                evidence TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(module_id, prerequisite_document_id, dependent_document_id),
+                CHECK (prerequisite_document_id != dependent_document_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_document_prerequisites_module
+                ON document_prerequisites(module_id, status);
 
             CREATE TABLE IF NOT EXISTS slides (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,7 +150,11 @@ def initialize_database(database_path: str | Path) -> None:
                 concept_id TEXT NOT NULL,
                 question TEXT NOT NULL,
                 options_json TEXT NOT NULL,
-                correct_index INTEGER NOT NULL CHECK (correct_index >= 0)
+                correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
+                supporting_evidence TEXT NOT NULL DEFAULT '',
+                supporting_page_number INTEGER,
+                generation_source TEXT NOT NULL DEFAULT 'seeded',
+                is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS assessment_results (
@@ -177,6 +201,33 @@ def initialize_database(database_path: str | Path) -> None:
         _add_column(connection, "users", "mentor_opt_in", "INTEGER NOT NULL DEFAULT 0")
         _add_column(connection, "users", "is_available", "INTEGER NOT NULL DEFAULT 1")
         _add_column(connection, "users", "is_simulation_persona", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(connection, "documents", "learning_concept_id", "TEXT")
+        _add_column(connection, "documents", "topic_title", "TEXT NOT NULL DEFAULT ''")
+        _add_column(connection, "documents", "summary", "TEXT NOT NULL DEFAULT ''")
+        _add_column(connection, "documents", "analysis_source", "TEXT NOT NULL DEFAULT 'unavailable'")
+        _add_column(connection, "documents", "analysis_diagnostics", "TEXT NOT NULL DEFAULT ''")
+        _add_column(connection, "assessments", "supporting_evidence", "TEXT NOT NULL DEFAULT ''")
+        _add_column(connection, "assessments", "supporting_page_number", "INTEGER")
+        _add_column(connection, "assessments", "generation_source", "TEXT NOT NULL DEFAULT 'seeded'")
+        _add_column(connection, "assessments", "is_active", "INTEGER NOT NULL DEFAULT 1")
+        connection.execute(
+            """UPDATE assessments SET generation_source = 'legacy'
+               WHERE concept_id IN (SELECT learning_concept_id FROM documents WHERE learning_concept_id IS NOT NULL)"""
+        )
+        # Old uploaded quizzes had no verified evidence and used a fabricated
+        # generic stem. Retire them without deleting result history or XP rows.
+        connection.execute(
+            """UPDATE assessments SET is_active = 0
+               WHERE concept_id IN (SELECT learning_concept_id FROM documents WHERE learning_concept_id IS NOT NULL)
+                 AND (trim(supporting_evidence) = '' OR supporting_page_number IS NULL
+                      OR lower(question) LIKE '%which statement is supported by this uploaded lecture%'
+                      OR lower(options_json) LIKE '%states the opposite of this statement%'
+                      OR lower(options_json) LIKE '%topic is unrelated to its subject%')"""
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_learning_concept "
+            "ON documents(learning_concept_id) WHERE learning_concept_id IS NOT NULL"
+        )
         _add_column(connection, "student_mastery", "evidence_source", "TEXT NOT NULL DEFAULT 'unverified'")
         _migrate_confusion_diagnosis_types(connection)
 

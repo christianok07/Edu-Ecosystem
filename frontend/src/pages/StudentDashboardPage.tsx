@@ -91,7 +91,7 @@ function ConceptCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">
-            {concept.id.replaceAll("_", " ")}
+            {concept.source_type === "uploaded" ? "Uploaded lecture" : concept.id.replaceAll("_", " ")}
           </p>
           <h3 className="mt-1.5 text-lg font-semibold leading-6 text-slate-900">
             {concept.title}
@@ -141,12 +141,13 @@ function ConceptCard({
         <p className="mt-1.5 min-h-5 text-sm text-slate-700">
           {prerequisites.length ? prerequisites.join(", ") : "Foundational concept"}
         </p>
+        {concept.source_type === "uploaded" && <p className="mt-2 text-xs font-medium text-indigo-700">Uploaded lecture learning node</p>}
       </div>
 
       <div className="mt-auto flex flex-wrap gap-2 pt-5">
         <Link
           className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
-          to={`/slides?concept_id=${encodeURIComponent(concept.id)}`}
+          to={concept.slide_ids?.length ? `/slides/${concept.slide_ids[0]}` : `/slides?concept_id=${encodeURIComponent(concept.id)}`}
         >
           <BookOpen aria-hidden="true" className="h-4 w-4" />
           Study Slides

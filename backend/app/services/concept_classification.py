@@ -67,6 +67,7 @@ _NEXT_CONTEXT_RE = re.compile(
 )
 _TITLE_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
 _MIN_CONFIDENCE = 5
+SUPPORTED_PAGE_CONCEPT_IDS = frozenset(_SIGNALS)
 
 
 class PageConceptClassifier:
@@ -74,7 +75,9 @@ class PageConceptClassifier:
 
     def __init__(self, graph: ConceptGraph) -> None:
         self.graph = graph
-        self._concept_ids = set(graph.graph.nodes)
+        # PDF page classification remains scoped to the original course concepts;
+        # uploaded curriculum nodes are learning milestones, not page labels.
+        self._concept_ids = set(SUPPORTED_PAGE_CONCEPT_IDS).intersection(graph.graph.nodes)
 
     def classify_pages(self, pages: Sequence[Any], fallback_concept_id: str) -> list[str]:
         """Return one valid graph concept ID per page, preserving source page order."""

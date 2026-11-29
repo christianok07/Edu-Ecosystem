@@ -7,6 +7,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import PurePosixPath
 import re
+import unicodedata
 
 from pypdf import PdfReader
 
@@ -41,8 +42,11 @@ class ExtractedPdfDocument:
 
 
 def normalize_pdf_text(text: str) -> str:
-    """Normalize whitespace while retaining line and formula structure."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    """Normalize common extraction artifacts while retaining math and line structure."""
+    normalized = unicodedata.normalize("NFC", text)
+    normalized = normalized.translate(str.maketrans({"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl", "\u00ad": ""}))
+    normalized = re.sub(r"(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])", "", normalized)
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
     normalized = re.sub(r"[\t\f\v ]+", " ", normalized)
     normalized = re.sub(r" *\n *", "\n", normalized)
     normalized = re.sub(r"\n{3,}", "\n\n", normalized)

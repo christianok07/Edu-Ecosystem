@@ -33,12 +33,12 @@ class AssessmentService:
         with connect(self.database_path) as connection:
             if concept_id is None:
                 rows = connection.execute(
-                    "SELECT id, concept_id, question, options_json FROM assessments ORDER BY id"
+                    "SELECT id, concept_id, question, options_json FROM assessments WHERE is_active = 1 ORDER BY id"
                 ).fetchall()
             else:
                 rows = connection.execute(
                     """SELECT id, concept_id, question, options_json FROM assessments
-                       WHERE concept_id = ? ORDER BY id""",
+                       WHERE concept_id = ? AND is_active = 1 ORDER BY id""",
                     (concept_id,),
                 ).fetchall()
         return [
@@ -66,7 +66,7 @@ class AssessmentService:
             if user is None:
                 raise KeyError(f"Unknown student: {user_id}")
             questions = connection.execute(
-                "SELECT * FROM assessments WHERE concept_id = ? ORDER BY id", (concept_id,)
+                "SELECT * FROM assessments WHERE concept_id = ? AND is_active = 1 ORDER BY id", (concept_id,)
             ).fetchall()
             if not questions:
                 raise KeyError(f"No assessment questions for concept: {concept_id}")

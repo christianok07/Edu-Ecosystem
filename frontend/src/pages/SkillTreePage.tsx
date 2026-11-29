@@ -13,12 +13,12 @@ import { AssessmentPanel } from "../components/skilltree/AssessmentPanel";
 import { PeerMentorPanel } from "../components/skilltree/PeerMentorPanel";
 import { SkillTreeCanvas } from "../game/SkillTreeCanvas";
 import { useAppContext } from "../state/AppContext";
-import type { ConceptState, GraphNode } from "../types/api";
+import type { ConceptState, GraphNode, SuggestedGraphEdge } from "../types/api";
 
 const STATE_STYLE: Record<ConceptState, { label: string; badge: string; icon: typeof CheckCircle2 }> = {
   mastered: { label: "Mastered", badge: "bg-emerald-50 text-emerald-800 border-emerald-200", icon: CheckCircle2 },
   in_progress: { label: "In progress", badge: "bg-sky-50 text-sky-800 border-sky-200", icon: Clock3 },
-  unlocked: { label: "Unlocked", badge: "bg-indigo-50 text-indigo-800 border-indigo-200", icon: UnlockKeyhole },
+  unlocked: { label: "Available", badge: "bg-indigo-50 text-indigo-800 border-indigo-200", icon: UnlockKeyhole },
   locked: { label: "Locked", badge: "bg-slate-100 text-slate-600 border-slate-200", icon: LockKeyhole },
 };
 
@@ -50,6 +50,10 @@ export function SkillTreePage() {
     .filter((edge) => edge.target === selectedNode?.id)
     .map((edge) => conceptGraph.nodes.find((node) => node.id === edge.source))
     .filter((node): node is GraphNode => node !== undefined) ?? [];
+  const suggestedPrerequisites = conceptGraph?.suggested_edges
+    ?.filter((edge) => edge.target === selectedNode?.id)
+    .map((edge) => ({ edge, node: conceptGraph.nodes.find((node) => node.id === edge.source) }))
+    .filter((item): item is { edge: SuggestedGraphEdge; node: GraphNode } => item.node !== undefined) ?? [];
   if (!selectedUser || selectedUser.role !== "student") {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -80,7 +84,9 @@ export function SkillTreePage() {
     if (node.state === "in_progress") return `Prerequisites are mastered. Reach 80% assessment mastery to complete this concept.`;
     return prerequisites.length
       ? "Prerequisites are mastered. Complete an assessment to begin building mastery."
-      : "Foundational concept. Complete an assessment to build mastery.";
+      : node.source_type === "uploaded"
+        ? "No prerequisites are confirmed for this document. Complete its assessment to build mastery."
+        : "Foundational concept. Complete an assessment to build mastery.";
   }
 
   return (
@@ -116,7 +122,11 @@ export function SkillTreePage() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.85fr)]">
         <section aria-label="Interactive prerequisite graph" className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-5">
-          <SkillTreeCanvas graph={conceptGraph} onSelectConcept={setSelectedConceptId} />
+          <SkillTreeCanvas
+            graph={conceptGraph}
+            onSelectConcept={setSelectedConceptId}
+            selectedConceptId={selectedConceptId}
+          />
           <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {conceptGraph.nodes.map((node) => {
               const NodeIcon = STATE_STYLE[node.state].icon;
@@ -145,7 +155,11 @@ export function SkillTreePage() {
                 </div>
                 <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${state.badge}`}><StateIcon aria-hidden="true" className="h-3.5 w-3.5" />{state.label}</span>
               </div>
-              <p className="mt-3 text-sm leading-6 text-slate-600">{selectedNode.summary}</p>
+              <p className="mt-3 text-sm leading-6 text-slate-600">
+                {selectedNode.source_type === "uploaded" && selectedNode.analysis_source === "unavailable"
+                  ? "Summary unavailable: the extracted lecture text was not reliable enough to summarize."
+                  : selectedNode.summary}
+              </p>
 
               <div className="mt-5">
                 <div className="mb-2 flex justify-between text-xs"><span className="font-semibold text-slate-600">Assessment mastery</span><span className="font-bold tabular-nums text-slate-900">{masteryPercent === null ? "Not assessed" : `${masteryPercent}%`}</span></div>
@@ -163,12 +177,20 @@ export function SkillTreePage() {
                       return <li key={prerequisite.id} className="flex items-center justify-between gap-2 text-sm text-slate-700"><span>{prerequisite.title}</span><span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${STATE_STYLE[prerequisite.state].badge}`}><ParentIcon aria-hidden="true" className="h-3 w-3" />{STATE_STYLE[prerequisite.state].label}</span></li>;
                     })}
                   </ul>
-                ) : <p className="mt-2 text-sm text-slate-600">Foundational concept — no prerequisites.</p>}
+                ) : <p className="mt-2 text-sm text-slate-600">{selectedNode.source_type === "uploaded" ? "No prerequisites confirmed." : "Foundational concept — no prerequisites."}</p>}
+                {suggestedPrerequisites.length > 0 && (
+                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-amber-900">Suggested prerequisites · not confirmed</p>
+                    <ul className="mt-2 space-y-2 text-sm text-amber-950">
+                      {suggestedPrerequisites.map(({ edge, node }) => <li key={edge.edge_id}><span className="font-medium">{node.title}</span><span className="block text-xs text-amber-800">Suggestion only; it does not affect unlocking.</span></li>)}
+                    </ul>
+                  </div>
+                )}
               </div>
               <p className="mt-4 rounded-xl bg-slate-50 p-3 text-sm leading-5 text-slate-700">{unlockGuidance(selectedNode)}</p>
 
               <div className="mt-4 flex flex-wrap gap-2">
-                <Link to={`/slides?concept_id=${encodeURIComponent(selectedNode.id)}`} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"><BookOpen aria-hidden="true" className="h-3.5 w-3.5" />Study slides</Link>
+                <Link to={selectedNode.slide_ids?.length ? `/slides/${selectedNode.slide_ids[0]}` : `/slides?concept_id=${encodeURIComponent(selectedNode.id)}`} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"><BookOpen aria-hidden="true" className="h-3.5 w-3.5" />Study slides</Link>
                 {studentProgress.badges.map((badge) => badge.badge_id).includes("peer_mentor") && (
                   <span className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"><Award aria-hidden="true" className="h-3.5 w-3.5" />Peer Mentor</span>
                 )}

@@ -135,6 +135,11 @@ def test_normalizes_whitespace_without_flattening_formula_lines() -> None:
     assert normalized == "E[X] = p\n\nVar(X) = p(1 - p)"
 
 
+def test_repairs_safe_pdf_text_encoding_artifacts_without_rewriting_math() -> None:
+    normalized = normalize_pdf_text("probabil-\nity uses the ﬁnite sample space.\nE[X] = p")
+    assert normalized == "probability uses the finite sample space.\nE[X] = p"
+
+
 def test_filename_metadata_uses_basename_only() -> None:
     result = PdfExtractionService().extract(_pdf_with_pages(["Text."]), r"C:\private\lecture.pdf")
     assert result.metadata.original_filename == "lecture.pdf"

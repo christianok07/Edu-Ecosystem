@@ -9,6 +9,7 @@ import type {
   DashboardSummaryResponse,
   HealthResponse,
   DocumentMetadata,
+  DocumentPrerequisite,
   ModuleSummary,
   MentorPreferencesRequest,
   MentorPreferencesResponse,
@@ -19,6 +20,7 @@ import type {
   ResetDemoResponse,
   ResetSimulatedConfusionResponse,
   ReclassifiedDocumentResponse,
+  RegeneratedDocumentAnalysisResponse,
   SimulateConfusionResponse,
   Slide,
   StudentProgressResponse,
@@ -131,6 +133,22 @@ export const apiClient = {
     );
   },
 
+  regenerateDocumentAnalysis(moduleId: string, documentId: string, lecturerId: string): Promise<RegeneratedDocumentAnalysisResponse> {
+    const body = new FormData();
+    body.append("lecturer_id", lecturerId);
+    return request<RegeneratedDocumentAnalysisResponse>(
+      `/api/modules/${encodeURIComponent(moduleId)}/documents/${encodeURIComponent(documentId)}/regenerate-analysis`,
+      { method: "POST", body }
+    );
+  },
+
+  confirmDocumentPrerequisite(moduleId: string, edgeId: number, lecturerId: string): Promise<DocumentPrerequisite> {
+    return request<DocumentPrerequisite>(
+      `/api/modules/${encodeURIComponent(moduleId)}/prerequisites/${edgeId}/confirm`,
+      { method: "PATCH", body: JSON.stringify({ lecturer_id: lecturerId }) }
+    );
+  },
+
   updateMentorPreferences(
     userId: string,
     payload: MentorPreferencesRequest
@@ -180,8 +198,9 @@ export const apiClient = {
     return request<ConfusionPulseResponse>("/api/confusion/pulse");
   },
 
-  getDashboardSummary(): Promise<DashboardSummaryResponse> {
-    return request<DashboardSummaryResponse>("/api/dashboard/summary");
+  getDashboardSummary(documentId?: string): Promise<DashboardSummaryResponse> {
+    const query = documentId ? `?document_id=${encodeURIComponent(documentId)}` : "";
+    return request<DashboardSummaryResponse>(`/api/dashboard/summary${query}`);
   },
 
   matchPeers(params: {
@@ -239,10 +258,10 @@ export const apiClient = {
     });
   },
 
-  simulateConfusion(count = 20): Promise<SimulateConfusionResponse> {
+  simulateConfusion(count = 20, documentId?: string): Promise<SimulateConfusionResponse> {
     return request<SimulateConfusionResponse>("/api/demo/simulate-confusion", {
       method: "POST",
-      body: JSON.stringify({ count }),
+      body: JSON.stringify({ count, ...(documentId ? { document_id: documentId } : {}) }),
     });
   },
 

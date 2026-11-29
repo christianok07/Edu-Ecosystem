@@ -21,6 +21,7 @@ from app.services.assessment_service import AssessmentService, ProgressService
 from app.services.confusion_service import ConfusionService
 from app.services.llm_service import BridgeExplanationService, BridgeProvider, configured_bridge_provider
 from app.services.peer_matching import PeerMatchingService
+from app.services.document_curriculum_service import DocumentCurriculumService
 
 
 def create_app(
@@ -33,10 +34,12 @@ def create_app(
     assessment_service = AssessmentService(database_path, service.graph)
     peer_matching_service = PeerMatchingService(database_path, service.graph)
     progress_service = ProgressService(database_path, service.graph)
+    document_curriculum_service = DocumentCurriculumService(service.slide_repository, service.graph)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         service.initialize()
+        document_curriculum_service.initialize()
         yield
 
     application = FastAPI(title="Edu-Ecosystem API", lifespan=lifespan)
@@ -44,6 +47,7 @@ def create_app(
     application.state.assessment_service = assessment_service
     application.state.peer_matching_service = peer_matching_service
     application.state.progress_service = progress_service
+    application.state.document_curriculum_service = document_curriculum_service
 
     @application.get("/api/health", tags=["health"])
     def health() -> dict[str, str]:

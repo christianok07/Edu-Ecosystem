@@ -86,6 +86,7 @@ class MentorPreferences(BaseModel):
 
 class SimulateConfusionRequest(BaseModel):
     count: int = Field(default=20, ge=0, le=20)
+    document_id: str | None = Field(default=None, min_length=1)
 
 
 class ModuleResponse(BaseModel):
@@ -103,6 +104,14 @@ class DocumentMetadataResponse(BaseModel):
     page_count: int
     sha256: str
     uploaded_at: str
+    learning_concept_id: str | None = None
+    topic_title: str = ""
+    summary: str = ""
+    analysis_source: str = "unavailable"
+    analysis_diagnostics: str = ""
+    assessment_count: int = 0
+    assessment_source: str | None = None
+    prerequisite_relationships: list[dict] = Field(default_factory=list)
 
 
 class UploadedSlideResponse(BaseModel):
@@ -118,9 +127,23 @@ class UploadedDocumentResponse(BaseModel):
     slides: list[UploadedSlideResponse]
 
 
+class ConfirmPrerequisiteRequest(BaseModel):
+    lecturer_id: str = Field(min_length=1)
+
+
 class ReclassifiedDocumentResponse(BaseModel):
     document_id: str
     slides: list[UploadedSlideResponse]
+
+
+class RegeneratedDocumentAnalysisResponse(BaseModel):
+    document_id: str
+    summary: str
+    analysis_source: str
+    analysis_diagnostics: str = ""
+    assessment_status: str
+    assessment_count: int
+    assessment_diagnostics: str = ""
 
 
 class SlideResponse(BaseModel):

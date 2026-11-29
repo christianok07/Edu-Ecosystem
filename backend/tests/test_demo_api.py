@@ -179,3 +179,61 @@ def test_clear_classroom_simulation_preserves_real_reports_progress_and_uploaded
     assert progress_after["total_xp"] == progress_before["total_xp"]
     assert progress_after["mastered_concepts"] == progress_before["mastered_concepts"]
     assert app.state.confusion_service.slide_repository.get_slide(uploaded_slide_id) is not None
+
+
+def test_uploaded_pdf_classroom_simulation_uses_real_pages_replays_and_resets_safely(tmp_path) -> None:
+    from app.seed_data import DEMO_MODULE
+    from test_document_upload_api import _pdf, _upload
+
+    app = create_app(tmp_path / "uploaded-classroom-sim.sqlite3")
+    with TestClient(app) as client:
+        upload = _upload(client, _pdf([
+            "This uploaded lecture page explains probability models and events from a finite sample space."
+        ]), "classroom-statistics.pdf")
+        assert upload.status_code == 201, upload.text
+        document = upload.json()["document"]
+        document_id = document["id"]
+        node_id = document["learning_concept_id"]
+        page_ids = {slide["id"] for slide in upload.json()["slides"]}
+        before_pulse = client.get("/api/confusion/pulse").json()
+        before_progress = client.get("/api/students/alex/progress").json()
+
+        first = client.post("/api/demo/simulate-confusion", json={"count": 20, "document_id": document_id})
+        assert first.status_code == 200, first.text
+        assert first.json()["added_events"] == 20
+        assert first.json()["simulated_students"] == 20
+        with connect(app.state.confusion_service.database_path) as connection:
+            events = connection.execute(
+                """SELECT event_key, user_id, slide_id, concept_id, diagnosis_type
+                   FROM confusion_events WHERE event_key LIKE 'demo-sim-pdf-%' ORDER BY event_key"""
+            ).fetchall()
+        assert len(events) == 20
+        assert len({row["user_id"] for row in events}) == 20
+        assert {row["slide_id"] for row in events} <= page_ids
+        assert {row["concept_id"] for row in events} == {node_id}
+        assert {row["diagnosis_type"] for row in events} == {"current_topic_support"}
+
+        filtered = client.get(f"/api/dashboard/summary?document_id={document_id}").json()
+        assert filtered["total_events"] == 20
+        assert sum(row["count"] for row in filtered["by_slide"]) == 20
+        concept = next(row for row in filtered["by_concept"] if row["concept_id"] == node_id)
+        assert concept["direct_confusion_count"] == 20
+        assert concept["prerequisite_gap_count"] == 0
+        assert all("user_id" not in row for row in filtered["by_slide"] + filtered["by_concept"])
+
+        replay = client.post("/api/demo/simulate-confusion", json={"count": 20, "document_id": document_id})
+        assert replay.status_code == 200
+        with connect(app.state.confusion_service.database_path) as connection:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM confusion_events WHERE event_key LIKE 'demo-sim-pdf-%'"
+            ).fetchone()[0] == 20
+            genuine = connection.execute("SELECT COUNT(*) FROM confusion_events WHERE is_simulated = 0").fetchone()[0]
+        cleared = client.post("/api/demo/reset-simulated-confusion")
+        assert cleared.status_code == 200
+        assert cleared.json()["removed_events"] == 20
+        assert client.get(f"/api/dashboard/summary?document_id={document_id}").json()["total_events"] == 0
+        assert client.get("/api/confusion/pulse").json()["total_events"] == before_pulse["total_events"]
+        assert genuine == before_pulse["genuine_event_count"]
+        assert client.get("/api/students/alex/progress").json()["total_xp"] == before_progress["total_xp"]
+        assert app.state.confusion_service.slide_repository.get_slide(next(iter(page_ids))) is not None
+        assert client.get(f"/api/modules/{DEMO_MODULE['id']}/documents").json()[0]["id"] == document_id
