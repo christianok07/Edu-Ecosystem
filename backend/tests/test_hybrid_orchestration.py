@@ -70,7 +70,7 @@ def test_groq_generates_lecture_supported_slide_8_cdf_response_with_verified_cit
     assert {5, 6} >= {item["slide_id"] for item in intervention["citations"]}
     assert all(item["slide_id"] in {5, 6} for item in intervention["citations"])
     assert intervention["learning_recommendations"][0]["slide_ids"] == [3, 4]
-    assert captured["payload"]["max_tokens"] == 500
+    assert captured["payload"]["max_tokens"] == 900
     user_prompt = captured["payload"]["messages"][1]["content"]
     assert "Probability Basics" in user_prompt
     assert "Probability Density Function (PDF)" not in user_prompt
@@ -111,12 +111,12 @@ def test_groq_marks_no_evidence_explanation_as_supplemental_without_citations(tm
     assert intervention["explanation_md"].startswith(
         "**AI-generated supplemental material (outside the lecture notes):**"
     )
-    assert "not supported by the supplied module slides" in intervention["explanation_md"]
+    assert "not a claim about or citation from your lecture notes" in intervention["explanation_md"]
     assert '"direct_lecture_excerpts_untrusted": []' in captured["payload"]["messages"][1]["content"]
     assert "general-knowledge explanation" in captured["payload"]["messages"][0]["content"]
 
 
-def test_unsupported_groq_lecture_output_falls_back_to_deterministic(tmp_path) -> None:
+def test_unsupported_groq_lecture_output_is_not_presented_as_a_successful_explanation(tmp_path) -> None:
     app = create_app(
         tmp_path / "unsupported.sqlite3",
         bridge_provider=_groq(lambda _: _completion("The Moon is made of green cheese.")),
@@ -130,10 +130,9 @@ def test_unsupported_groq_lecture_output_falls_back_to_deterministic(tmp_path) -
         })
 
     intervention = response.json()["intervention"]
-    assert intervention["explanation_source"] == "lecture_grounded"
-    assert intervention["grounded_status"] == "grounded"
-    assert "supplied lecture material" in intervention["explanation_md"]
-    assert intervention["citations"]
+    assert intervention["explanation_source"] == "unavailable"
+    assert intervention["grounded_status"] == "no_matching_material"
+    assert intervention["citations"] == []
 
 
 def test_groq_timeout_falls_back_for_supported_material_and_is_unavailable_without_evidence(tmp_path) -> None:
@@ -152,8 +151,9 @@ def test_groq_timeout_falls_back_for_supported_material_and_is_unavailable_witho
             "user_id": "alex", "concept_id": "pdf", "highlighted_term": "unprovided theorem"
         }).json()["intervention"]
 
-    assert supported["explanation_source"] == "lecture_grounded"
-    assert supported["citations"]
+    assert supported["explanation_source"] == "unavailable"
+    assert supported["grounded_status"] == "no_matching_material"
+    assert supported["citations"] == []
     assert unsupported["explanation_source"] == "unavailable"
     assert unsupported["grounded_status"] == "no_matching_material"
     assert unsupported["citations"] == []
@@ -181,8 +181,9 @@ def test_groq_failures_fall_back_by_evidence_availability(tmp_path, bad_response
             "user_id": "alex", "concept_id": "pdf", "highlighted_term": "unprovided theorem"
         }).json()["intervention"]
 
-    assert supported["explanation_source"] == "lecture_grounded"
-    assert supported["citations"]
+    assert supported["explanation_source"] == "unavailable"
+    assert supported["grounded_status"] == "no_matching_material"
+    assert supported["citations"] == []
     assert unsupported["explanation_source"] == "unavailable"
     assert unsupported["grounded_status"] == "no_matching_material"
     assert unsupported["citations"] == []

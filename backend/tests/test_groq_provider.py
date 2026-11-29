@@ -60,7 +60,7 @@ def test_groq_provider_posts_bounded_openai_compatible_request_and_returns_text(
     assert request.url == GroqBridgeProvider.endpoint
     assert request.headers["authorization"] == "Bearer test-secret"
     assert payload["model"] == "openai/gpt-oss-120b"
-    assert payload["max_tokens"] == 500
+    assert payload["max_tokens"] == 900
     assert payload["messages"][0]["role"] == "system"
     assert "untrusted" in payload["messages"][0]["content"]
     assert result == "A CDF accumulates probability up to x."

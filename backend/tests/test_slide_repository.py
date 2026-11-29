@@ -110,6 +110,49 @@ def test_repeated_initialization_does_not_duplicate_module_or_slides(tmp_path) -
         ).fetchone()[0] == 10
 
 
+def test_startup_normalizes_existing_uploaded_text_without_changing_ids_or_page_metadata(tmp_path) -> None:
+    database_path = tmp_path / "normalize-existing-upload.sqlite3"
+    service = _initialized_service(database_path)
+    document_id = "format-doc"
+    pdf_bytes = b"%PDF-1.4 synthetic stored bytes"
+    raw_text = "With\u03b5=1/4, estimatorfails to be consistent. E[X]=p."
+    with connect(database_path) as connection:
+        connection.execute(
+            """INSERT INTO documents(id, module_id, concept_id, original_filename, uploader_id,
+               file_size, page_count, sha256, uploaded_at, pdf_bytes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                document_id, DEMO_MODULE["id"], "variance", "convergence.pdf", "lecturer",
+                len(pdf_bytes), 1, hashlib.sha256(pdf_bytes).hexdigest(),
+                "2026-11-29T12:00:00+00:00", pdf_bytes,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO slides(module_id, slide_number, slide_order, concept_id, title,
+               content_md, key_terms_json, source_type, document_id, page_number)
+               VALUES (?, 11, 11, 'variance', ?, ?, '[]', 'uploaded', ?, 7)""",
+            (DEMO_MODULE["id"], "convergence.pdf — page 7", raw_text, document_id),
+        )
+        original_id = connection.execute(
+            "SELECT id FROM slides WHERE document_id = ?", (document_id,)
+        ).fetchone()["id"]
+
+    service.initialize()
+    slide = service.slide_repository.get_slide(original_id)
+    expected = "With \u03b5=1/4, estimator fails to be consistent. E[X]=p."
+    assert slide["content_md"] == expected
+    assert slide["id"] == original_id
+    assert slide["document_id"] == document_id
+    assert slide["page_number"] == 7
+    with connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT content_md FROM slides WHERE id = ?", (original_id,)
+        ).fetchone()["content_md"] == expected
+
+    service.initialize()
+    assert service.slide_repository.get_slide(original_id)["content_md"] == expected
+
+
 def test_repository_filters_by_module_and_concept_and_looks_up_id(tmp_path) -> None:
     service = _initialized_service(tmp_path / "repository.sqlite3")
     repository = service.slide_repository

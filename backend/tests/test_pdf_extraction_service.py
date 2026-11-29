@@ -143,3 +143,8 @@ def test_repairs_safe_pdf_text_encoding_artifacts_without_rewriting_math() -> No
 def test_filename_metadata_uses_basename_only() -> None:
     result = PdfExtractionService().extract(_pdf_with_pages(["Text."]), r"C:\private\lecture.pdf")
     assert result.metadata.original_filename == "lecture.pdf"
+
+
+def test_normalizes_merged_greek_and_lecture_words_without_changing_formula() -> None:
+    normalized = normalize_pdf_text("With\u03b5=1/4, estimatorfails to be consistent. E[X]=p.")
+    assert normalized == "With \u03b5=1/4, estimator fails to be consistent. E[X]=p."

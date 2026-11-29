@@ -122,6 +122,7 @@ class ConfusionService:
                     ),
                 )
         self.slide_repository.seed_demo_content()
+        self.slide_repository.normalize_uploaded_slide_text()
         self.bridge.set_source_slides(self.slide_repository.get_all_slides())
 
     def simulate_confusion(self, count: int = 20, document_id: str | None = None) -> dict[str, Any]:

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from app.db import connect
 from app.seed_data import DEMO_MODULE, SLIDES
-from app.services.pdf_extraction_service import ExtractedPdfDocument
+from app.services.pdf_extraction_service import ExtractedPdfDocument, normalize_pdf_text
 
 
 class DuplicateDocumentError(ValueError):
@@ -49,6 +49,29 @@ class SlideRepository:
                     for slide in SLIDES
                 ],
             )
+
+    def normalize_uploaded_slide_text(self) -> int:
+        """Apply the conservative text normalizer to existing uploaded pages.
+
+        This preserves slide/document IDs and page metadata while bringing older
+        rows onto the same text representation used for new PDF uploads.
+        """
+        updated = 0
+        with connect(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT id, content_md FROM slides WHERE source_type = 'uploaded'"
+            ).fetchall()
+            for row in rows:
+                original = str(row["content_md"])
+                normalized = normalize_pdf_text(original)
+                if normalized != original:
+                    connection.execute(
+                        "UPDATE slides SET content_md = ? WHERE id = ?",
+                        (normalized, row["id"]),
+                    )
+                    updated += 1
+        return updated
 
     def list_modules(self) -> list[dict[str, str]]:
         with connect(self.database_path) as connection:

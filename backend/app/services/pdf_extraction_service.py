@@ -15,6 +15,7 @@ from app.config import MAX_PDF_UPLOAD_BYTES
 
 
 MAX_PDF_PAGES = 50
+_GREEK_LETTER = "\u0370-\u03ff\u1f00-\u1fff"
 
 
 class PdfValidationError(ValueError):
@@ -44,6 +45,16 @@ class ExtractedPdfDocument:
 def normalize_pdf_text(text: str) -> str:
     """Normalize common extraction artifacts while retaining math and line structure."""
     normalized = unicodedata.normalize("NFC", text)
+    # Separate common word/symbol and known-term/verb joins without rewriting
+    # Greek symbols or mathematical operators.
+    normalized = re.sub(
+        rf"(?i)\b(with|when|where|let|take|choose|suppose)(?=[{_GREEK_LETTER}])",
+        r"\1 ", normalized,
+    )
+    normalized = re.sub(
+        rf"(?i)\b(estimator|estimate|sequence|probability|convergence|distribution|variable|function|variance|sample)(?=(?:fails|failed|is|are|was|were|has|have|does|do|remains|becomes|approaches|converges|diverges|satisfies|increases|decreases)\b)",
+        r"\1 ", normalized,
+    )
     normalized = normalized.translate(str.maketrans({"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl", "\u00ad": ""}))
     normalized = re.sub(r"(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])", "", normalized)
     normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
