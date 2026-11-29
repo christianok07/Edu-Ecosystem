@@ -23,3 +23,9 @@ def reset_demo(request: Request) -> dict[str, str]:
     service: ConfusionService = request.app.state.confusion_service
     service.reset_demo_data()
     return {"status": "reset"}
+
+
+@router.post("/reset-simulated-confusion")
+def reset_simulated_confusion(request: Request) -> dict:
+    service: ConfusionService = request.app.state.confusion_service
+    return service.reset_simulated_confusion()

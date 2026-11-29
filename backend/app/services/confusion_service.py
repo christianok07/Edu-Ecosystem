@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -10,7 +10,13 @@ from typing import Any
 
 from app.config import DATABASE_PATH, MASTERY_THRESHOLD
 from app.db import connect, initialize_database
-from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO_USERS
+from app.seed_data import (
+    ASSESSMENTS,
+    DEMO_CLASSROOM_STUDENTS,
+    DEMO_CONFUSION_EVENTS,
+    DEMO_MASTERY,
+    DEMO_USERS,
+)
 from app.services.concept_recognition import ConceptRecognizer
 from app.services.graph_service import ConceptGraph, build_concept_graph
 from app.services.llm_service import BridgeExplanationService, StudentKnowledgeContext
@@ -49,6 +55,15 @@ class ConfusionService:
                     for user in DEMO_USERS
                 ],
             )
+            connection.executemany(
+                """INSERT OR IGNORE INTO users
+                   (id, name, role, xp, mentor_opt_in, is_available, is_simulation_persona)
+                   VALUES (?, ?, ?, ?, ?, ?, 1)""",
+                [
+                    (user["id"], user["name"], user["role"], user["xp"], user["mentor_opt_in"], user["is_available"])
+                    for user in DEMO_CLASSROOM_STUDENTS
+                ],
+            )
             preferences_seeded = connection.execute(
                 "SELECT 1 FROM app_metadata WHERE key = 'mentor_preferences_seeded'"
             ).fetchone()
@@ -73,6 +88,15 @@ class ConfusionService:
                 """UPDATE student_mastery SET evidence_source = 'assessment'
                    WHERE user_id = ? AND concept_id = ? AND evidence_source = 'unverified'""",
                 [(user_id, concept_id) for user_id, mastery in DEMO_MASTERY.items() for concept_id in mastery],
+            )
+            connection.executemany(
+                """INSERT OR IGNORE INTO student_mastery
+                   (user_id, concept_id, score, evidence_source) VALUES (?, ?, ?, 'assessment')""",
+                [
+                    (str(user["id"]), concept_id, score)
+                    for user in DEMO_CLASSROOM_STUDENTS
+                    for concept_id, score in dict(user["mastery"]).items()
+                ],
             )
             connection.executemany(
                 """INSERT OR IGNORE INTO assessments
@@ -100,24 +124,25 @@ class ConfusionService:
         self.slide_repository.seed_demo_content()
         self.bridge.set_source_slides(self.slide_repository.get_all_slides())
 
-    def simulate_confusion(self, count: int = 5) -> dict[str, Any]:
-        """Add deterministic simulated confusion events and return the refreshed pulse."""
-        if count < 0:
-            raise ValueError("count must be zero or greater")
+    def simulate_confusion(self, count: int = 20) -> dict[str, Any]:
+        """Replace the classroom batch with one deterministic report per demo attendee."""
+        if count < 0 or count > len(DEMO_CLASSROOM_STUDENTS):
+            raise ValueError(f"count must be between 0 and {len(DEMO_CLASSROOM_STUDENTS)}")
 
+        reports = (
+            (1, "prob_basics", "sample space"), (2, "prob_basics", "complement rule"),
+            (3, "pdf", "probability density"), (4, "pdf", "uniform distribution"),
+            (5, "cdf", "cumulative probability"), (6, "cdf", "F(x)"),
+            (7, "expected_value", "weighted average"), (8, "expected_value", "expected value"),
+            (9, "variance", "spread"), (10, "variance", "squared deviation"),
+        )
         with connect(self.database_path) as connection:
-            existing_keys = connection.execute(
-                "SELECT event_key FROM confusion_events WHERE event_key LIKE 'demo-sim-%'"
-            ).fetchall()
-            sequence = max(
-                (int(row["event_key"].removeprefix("demo-sim-")) for row in existing_keys),
-                default=0,
+            connection.execute(
+                "DELETE FROM confusion_events WHERE is_simulated = 1 AND event_key LIKE 'demo-sim-%'"
             )
-            for offset in range(1, count + 1):
-                event_number = sequence + offset
-                template = DEMO_CONFUSION_EVENTS[(event_number - 1) % len(DEMO_CONFUSION_EVENTS)]
-                user_id = str(template["user_id"])
-                concept_id = str(template["concept_id"])
+            for index, student in enumerate(DEMO_CLASSROOM_STUDENTS[:count]):
+                slide_id, concept_id, highlighted_term = reports[index % len(reports)]
+                user_id = str(student["id"])
                 diagnosis = self._diagnose_from_connection(connection, user_id, concept_id)
                 connection.execute(
                     """INSERT INTO confusion_events
@@ -125,13 +150,22 @@ class ConfusionService:
                         diagnosis_type, is_simulated, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
                     (
-                        f"demo-sim-{event_number}", user_id, int(template["slide_id"]),
-                        concept_id, str(template["highlighted_term"]), diagnosis["type"],
+                        f"demo-sim-{index + 1:02d}", user_id, slide_id,
+                        concept_id, highlighted_term, diagnosis["type"],
                         "2026-01-01T12:00:00+00:00",
                     ),
                 )
 
-        return {"added_events": count, "pulse": self.pulse()}
+        return {"added_events": count, "simulated_students": count, "pulse": self.pulse()}
+
+    def reset_simulated_confusion(self) -> dict[str, Any]:
+        """Clear generated classroom events, preserving seed reports and student data."""
+        with connect(self.database_path) as connection:
+            cursor = connection.execute(
+                "DELETE FROM confusion_events WHERE is_simulated = 1 AND event_key LIKE 'demo-sim-%'"
+            )
+            removed_events = cursor.rowcount
+        return {"removed_events": removed_events, "pulse": self.pulse()}
 
     def reset_demo_data(self) -> None:
         """Restore seeded demo users and data while retaining unrelated users' records."""
@@ -140,6 +174,9 @@ class ConfusionService:
         placeholders = ", ".join("?" for _ in demo_user_ids)
 
         with connect(self.database_path) as connection:
+            connection.execute(
+                "DELETE FROM confusion_events WHERE is_simulated = 1 AND event_key LIKE 'demo-sim-%'"
+            )
             connection.execute(
                 f"""DELETE FROM peer_help_interventions
                     WHERE learner_id IN ({placeholders}) OR mentor_id IN ({placeholders})""",
@@ -425,41 +462,89 @@ class ConfusionService:
 
     def pulse(self) -> dict[str, Any]:
         with connect(self.database_path) as connection:
-            total = connection.execute("SELECT COUNT(*) FROM confusion_events").fetchone()[0]
+            totals = connection.execute(
+                """SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN is_simulated = 1 THEN 1 ELSE 0 END) AS simulated,
+                   SUM(CASE WHEN is_simulated = 0 THEN 1 ELSE 0 END) AS genuine
+                   FROM confusion_events"""
+            ).fetchone()
             by_slide = connection.execute(
-                """SELECT slide_id, COUNT(*) AS count FROM confusion_events
+                """SELECT slide_id, COUNT(*) AS count,
+                   SUM(CASE WHEN is_simulated = 1 THEN 1 ELSE 0 END) AS simulated_count,
+                   SUM(CASE WHEN is_simulated = 0 THEN 1 ELSE 0 END) AS genuine_count
+                   FROM confusion_events
                    WHERE slide_id IS NOT NULL GROUP BY slide_id ORDER BY count DESC, slide_id ASC"""
             ).fetchall()
             by_concept = connection.execute(
-                """SELECT concept_id, COUNT(*) AS count FROM confusion_events
+                """SELECT concept_id, COUNT(*) AS count,
+                   SUM(CASE WHEN is_simulated = 1 THEN 1 ELSE 0 END) AS simulated_count,
+                   SUM(CASE WHEN is_simulated = 0 THEN 1 ELSE 0 END) AS genuine_count
+                   FROM confusion_events
                    GROUP BY concept_id ORDER BY count DESC, concept_id ASC"""
             ).fetchall()
         return {
-            "total_events": total,
-            "by_slide": [{"slide_id": row["slide_id"], "count": row["count"]} for row in by_slide],
-            "by_concept": [{"concept_id": row["concept_id"], "count": row["count"]} for row in by_concept],
+            "total_events": totals["total"],
+            "simulated_event_count": totals["simulated"] or 0,
+            "genuine_event_count": totals["genuine"] or 0,
+            "by_slide": [
+                {"slide_id": row["slide_id"], "count": row["count"],
+                 "simulated_count": row["simulated_count"], "genuine_count": row["genuine_count"]}
+                for row in by_slide
+            ],
+            "by_concept": [
+                {"concept_id": row["concept_id"], "count": row["count"],
+                 "simulated_count": row["simulated_count"], "genuine_count": row["genuine_count"]}
+                for row in by_concept
+            ],
         }
 
     def dashboard_summary(self) -> dict[str, Any]:
         with connect(self.database_path) as connection:
             event_rows = connection.execute(
-                """SELECT slide_id, concept_id, highlighted_term, diagnosis_type
+                """SELECT slide_id, concept_id, highlighted_term, diagnosis_type, user_id, is_simulated
                    FROM confusion_events ORDER BY id"""
             ).fetchall()
             mastery_rows = connection.execute(
                 """SELECT sm.concept_id, sm.score FROM student_mastery sm
                    JOIN users u ON u.id = sm.user_id
-                   WHERE u.role = 'student' AND sm.evidence_source = 'assessment'"""
+                   WHERE u.role = 'student' AND u.is_simulation_persona = 0
+                     AND sm.evidence_source = 'assessment'"""
             ).fetchall()
 
         slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None)
         concept_counts = Counter(row["concept_id"] for row in event_rows)
+        simulated_slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None and row["is_simulated"])
+        genuine_slide_counts = Counter(row["slide_id"] for row in event_rows if row["slide_id"] is not None and not row["is_simulated"])
+        simulated_concept_counts = Counter(row["concept_id"] for row in event_rows if row["is_simulated"])
+        genuine_concept_counts = Counter(row["concept_id"] for row in event_rows if not row["is_simulated"])
         gap_counts = Counter(row["concept_id"] for row in event_rows if row["diagnosis_type"] == "prerequisite_gap")
         topic_counts = Counter(row["concept_id"] for row in event_rows if row["diagnosis_type"] == "current_topic_support")
+        direct_counts = Counter(
+            row["concept_id"] for row in event_rows
+            if row["diagnosis_type"] in {
+                "current_topic_support", "highlighted_concept_support", "no_prerequisite_gap"
+            }
+        )
         highlighted_counts = Counter(
             row["concept_id"] for row in event_rows
             if row["diagnosis_type"] == "highlighted_concept_support"
         )
+        gap_students: dict[str, set[str]] = defaultdict(set)
+        direct_students: dict[str, set[str]] = defaultdict(set)
+        slide_gap_counts = Counter()
+        slide_direct_counts = Counter()
+        for row in event_rows:
+            concept_id = str(row["concept_id"])
+            if row["diagnosis_type"] == "prerequisite_gap":
+                gap_students[concept_id].add(str(row["user_id"]))
+                if row["slide_id"] is not None:
+                    slide_gap_counts[row["slide_id"]] += 1
+            elif row["diagnosis_type"] in {
+                "current_topic_support", "highlighted_concept_support", "no_prerequisite_gap"
+            }:
+                direct_students[concept_id].add(str(row["user_id"]))
+                if row["slide_id"] is not None:
+                    slide_direct_counts[row["slide_id"]] += 1
         term_counts: Counter[str] = Counter(
             row["highlighted_term"].strip().casefold()
             for row in event_rows if row["highlighted_term"] and row["highlighted_term"].strip()
@@ -476,6 +561,10 @@ class ConfusionService:
                 "title": slide["title"],
                 "concept_id": slide["concept_id"],
                 "count": count,
+                "simulated_count": simulated_slide_counts[slide_id],
+                "genuine_count": genuine_slide_counts[slide_id],
+                "prerequisite_gap_count": slide_gap_counts[slide_id],
+                "direct_confusion_count": slide_direct_counts[slide_id],
             })
         by_concept = [
             {
@@ -484,7 +573,12 @@ class ConfusionService:
                 "total_count": concept_counts[concept_id],
                 "prerequisite_gap_count": gap_counts[concept_id],
                 "current_topic_count": topic_counts[concept_id],
+                "direct_confusion_count": direct_counts[concept_id],
                 "highlighted_concept_support_count": highlighted_counts[concept_id],
+                "simulated_count": simulated_concept_counts[concept_id],
+                "genuine_count": genuine_concept_counts[concept_id],
+                "prerequisite_gap_student_count": len(gap_students[concept_id]),
+                "direct_confusion_student_count": len(direct_students[concept_id]),
             }
             for concept_id in self.graph.graph.nodes
         ]
@@ -501,6 +595,8 @@ class ConfusionService:
             })
         return {
             "total_events": len(event_rows),
+            "simulated_event_count": sum(1 for row in event_rows if row["is_simulated"]),
+            "genuine_event_count": sum(1 for row in event_rows if not row["is_simulated"]),
             "by_slide": by_slide,
             "by_concept": by_concept,
             "top_terms": [

@@ -17,6 +17,7 @@ import type {
   PeerHelpStartResponse,
   PeerMatchResponse,
   ResetDemoResponse,
+  ResetSimulatedConfusionResponse,
   ReclassifiedDocumentResponse,
   SimulateConfusionResponse,
   Slide,
@@ -238,7 +239,7 @@ export const apiClient = {
     });
   },
 
-  simulateConfusion(count = 5): Promise<SimulateConfusionResponse> {
+  simulateConfusion(count = 20): Promise<SimulateConfusionResponse> {
     return request<SimulateConfusionResponse>("/api/demo/simulate-confusion", {
       method: "POST",
       body: JSON.stringify({ count }),
@@ -247,6 +248,12 @@ export const apiClient = {
 
   resetDemo(): Promise<ResetDemoResponse> {
     return request<ResetDemoResponse>("/api/demo/reset", {
+      method: "POST",
+    });
+  },
+
+  resetSimulatedConfusion(): Promise<ResetSimulatedConfusionResponse> {
+    return request<ResetSimulatedConfusionResponse>("/api/demo/reset-simulated-confusion", {
       method: "POST",
     });
   },

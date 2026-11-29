@@ -310,11 +310,13 @@ Response:
 ```json
 {
   "total_events": 8,
-  "by_slide": [{ "slide_id": 3, "count": 5 }],
-  "by_concept": [{ "concept_id": "pdf", "count": 5 }]
+  "simulated_event_count": 5,
+  "genuine_event_count": 3,
+  "by_slide": [{ "slide_id": 3, "count": 5, "simulated_count": 3, "genuine_count": 2 }],
+  "by_concept": [{ "concept_id": "pdf", "count": 5, "simulated_count": 3, "genuine_count": 2 }]
 }
 ```
-Aggregates only. Do not include user IDs or individual event payloads. Simulated events may be included but must be identified as simulated if the UI needs to distinguish them.
+Aggregates only. Do not include user IDs or individual event payloads. The simulated/genuine fields are additive and split persisted events by `confusion_events.is_simulated`; this includes the five seeded demo events as simulated. Per-slide and per-concept rows carry the same split.
 
 ### Lecturer dashboard
 `GET /api/dashboard/summary`
@@ -323,14 +325,15 @@ Response shape:
 ```json
 {
   "total_events": 8,
+  "simulated_event_count": 5,
+  "genuine_event_count": 3,
   "by_slide": [],
   "by_concept": [],
   "top_terms": [],
   "cohort_mastery": []
 }
 ```
-The exact chart data shape should be documented in schemas and consistently used by both sides. No identifiable student confusion records.
-Each concept aggregate may include `highlighted_concept_support_count` in addition to prerequisite-gap and current-topic counts.
+No identifiable student confusion records are returned. `by_slide` rows include total, simulated, genuine, prerequisite-gap, and direct-confusion event counts. `by_concept` rows include those diagnosis totals, simulated and genuine counts, plus distinct `prerequisite_gap_student_count` and `direct_confusion_student_count`; these are counts only and never include identities. The dashboard excludes hidden classroom simulation personas from cohort mastery.
 
 ### Peer matching
 `GET /api/peers/match?user_id=alex&concept_id=expected_value`
@@ -474,11 +477,18 @@ This example is illustrative. The implementation specifies result-item fields in
 
 Request:
 ```json
-{ "count": 5 }
+{ "count": 20 }
 ```
-`count` may be optional with a documented default.
+`count` is optional, defaults to 20, and must be between 0 and 20. Each run replaces the prior generated classroom batch, uses that many distinct hidden simulation personas, and persists ordinary confusion-event rows with `is_simulated = 1`. This makes repeated runs predictable and avoids duplicate accumulation. The personas are excluded from `/api/users`, peer matching, mentor-preference updates, and cohort mastery. Their deterministic assessment-backed mock profiles produce both current-topic confusion and prerequisite-gap reports.
 
-Response includes number of added events and updated pulse.
+Response includes `added_events`, `simulated_students`, and the updated `pulse`. Existing seeded demo events remain in the pulse and are marked simulated.
+
+### Clear simulated classroom confusion
+`POST /api/demo/reset-simulated-confusion`
+
+Clears only generated rows whose event keys use the `demo-sim-` namespace and whose `is_simulated` flag is set. It preserves the five seeded baseline confusion events, genuine confusion reports, student progress, uploaded documents, and all slide records.
+
+The response contains `removed_events` and an updated `pulse` using the response shape documented under `GET /api/confusion/pulse`.
 
 ### Demo reset
 `POST /api/demo/reset`
@@ -488,6 +498,7 @@ Response:
 { "status": "reset" }
 ```
 Reset restores the canonical seeded scenario.
+This broader existing reset also removes generated classroom confusion events, but it resets seeded student progression. The lecturer classroom panel uses `POST /api/demo/reset-simulated-confusion` when only the simulated pulse should be cleared.
 
 ## 6. Database model guidance
 

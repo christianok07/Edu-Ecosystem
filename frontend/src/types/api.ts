@@ -199,8 +199,10 @@ export interface ConceptPulseCount {
 
 export interface ConfusionPulseResponse {
   total_events: number;
-  by_slide: SlidePulseCount[];
-  by_concept: ConceptPulseCount[];
+  simulated_event_count: number;
+  genuine_event_count: number;
+  by_slide: Array<SlidePulseCount & { simulated_count: number; genuine_count: number }>;
+  by_concept: Array<ConceptPulseCount & { simulated_count: number; genuine_count: number }>;
 }
 
 export interface DashboardSlideItem {
@@ -209,6 +211,10 @@ export interface DashboardSlideItem {
   title: string;
   concept_id: string;
   count: number;
+  simulated_count: number;
+  genuine_count: number;
+  prerequisite_gap_count: number;
+  direct_confusion_count: number;
 }
 
 export interface DashboardConceptItem {
@@ -217,7 +223,12 @@ export interface DashboardConceptItem {
   total_count: number;
   prerequisite_gap_count: number;
   current_topic_count: number;
+  direct_confusion_count: number;
   highlighted_concept_support_count: number;
+  simulated_count: number;
+  genuine_count: number;
+  prerequisite_gap_student_count: number;
+  direct_confusion_student_count: number;
 }
 
 export interface DashboardTopTerm {
@@ -234,6 +245,8 @@ export interface DashboardCohortMasteryItem {
 
 export interface DashboardSummaryResponse {
   total_events: number;
+  simulated_event_count: number;
+  genuine_event_count: number;
   by_slide: DashboardSlideItem[];
   by_concept: DashboardConceptItem[];
   top_terms: DashboardTopTerm[];
@@ -327,6 +340,12 @@ export interface AssessmentSubmitResponse {
 
 export interface SimulateConfusionResponse {
   added_events: number;
+  simulated_students: number;
+  pulse: ConfusionPulseResponse;
+}
+
+export interface ResetSimulatedConfusionResponse {
+  removed_events: number;
   pulse: ConfusionPulseResponse;
 }
 

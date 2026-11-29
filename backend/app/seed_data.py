@@ -119,6 +119,27 @@ DEMO_USERS: tuple[dict[str, str | int], ...] = (
     {"id": "lecturer", "name": "Dr. Taylor", "role": "lecturer", "xp": 0, "mentor_opt_in": 0, "is_available": 0},
 )
 
+# Private, repeatable classroom actors used only by the lecturer confusion simulation.
+# They are hidden from the normal persona switcher and peer-matching pool.
+_SIMULATED_MASTERY_PROFILES: tuple[dict[str, float], ...] = (
+    {},
+    {"prob_basics": 0.9},
+    {"prob_basics": 0.9, "pdf": 0.9},
+    {"prob_basics": 0.9, "pdf": 0.9, "cdf": 0.9, "expected_value": 0.9},
+)
+DEMO_CLASSROOM_STUDENTS: tuple[dict[str, object], ...] = tuple(
+    {
+        "id": f"classroom_demo_{number:02d}",
+        "name": f"Classroom simulation participant {number:02d}",
+        "role": "student",
+        "xp": 0,
+        "mentor_opt_in": 0,
+        "is_available": 0,
+        "mastery": _SIMULATED_MASTERY_PROFILES[(number - 1) % len(_SIMULATED_MASTERY_PROFILES)],
+    }
+    for number in range(1, 21)
+)
+
 DEMO_MASTERY: dict[str, dict[str, float]] = {
     "alex": {"prob_basics": 0.92, "pdf": 0.55, "cdf": 0.2, "expected_value": 0.48},
     "maya": {"prob_basics": 0.95, "pdf": 0.9, "cdf": 0.72, "expected_value": 0.9, "variance": 0.84},

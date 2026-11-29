@@ -37,7 +37,8 @@ def initialize_database(database_path: str | Path) -> None:
                 role TEXT NOT NULL CHECK (role IN ('student', 'lecturer')),
                 xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
                 mentor_opt_in INTEGER NOT NULL DEFAULT 0,
-                is_available INTEGER NOT NULL DEFAULT 1
+                is_available INTEGER NOT NULL DEFAULT 1,
+                is_simulation_persona INTEGER NOT NULL DEFAULT 0 CHECK (is_simulation_persona IN (0, 1))
             );
 
             CREATE TABLE IF NOT EXISTS app_metadata (
@@ -175,6 +176,7 @@ def initialize_database(database_path: str | Path) -> None:
         )
         _add_column(connection, "users", "mentor_opt_in", "INTEGER NOT NULL DEFAULT 0")
         _add_column(connection, "users", "is_available", "INTEGER NOT NULL DEFAULT 1")
+        _add_column(connection, "users", "is_simulation_persona", "INTEGER NOT NULL DEFAULT 0")
         _add_column(connection, "student_mastery", "evidence_source", "TEXT NOT NULL DEFAULT 'unverified'")
         _migrate_confusion_diagnosis_types(connection)
 

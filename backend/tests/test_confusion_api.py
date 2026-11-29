@@ -124,7 +124,10 @@ def test_mock_events_seed_once_and_dashboard_contract_keys_are_stable(tmp_path) 
         after = client.get("/api/confusion/pulse").json()["total_events"]
         summary = client.get("/api/dashboard/summary").json()
     assert before == after == 5
-    assert set(summary) == {"total_events", "by_slide", "by_concept", "top_terms", "cohort_mastery"}
+    assert set(summary) == {
+        "total_events", "simulated_event_count", "genuine_event_count",
+        "by_slide", "by_concept", "top_terms", "cohort_mastery",
+    }
 
 
 def test_diagnosis_categorizes_prerequisite_current_topic_and_no_gap(tmp_path) -> None:

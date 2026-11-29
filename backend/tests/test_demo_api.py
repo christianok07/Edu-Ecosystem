@@ -2,40 +2,70 @@ from fastapi.testclient import TestClient
 
 from app.db import connect
 from app.main import create_app
-from app.seed_data import DEMO_CONFUSION_EVENTS
+from app.seed_data import DEMO_CLASSROOM_STUDENTS
 
 
-def test_simulate_confusion_uses_default_count_and_adds_repeatable_events(tmp_path) -> None:
+def test_simulate_confusion_uses_twenty_distinct_hidden_students_and_replaces_prior_run(tmp_path) -> None:
     app = create_app(tmp_path / "demo.sqlite3")
     with TestClient(app) as client:
         first = client.post("/api/demo/simulate-confusion")
+        with connect(app.state.confusion_service.database_path) as connection:
+            first_run_users = connection.execute(
+                "SELECT DISTINCT user_id FROM confusion_events WHERE event_key LIKE 'demo-sim-%'"
+            ).fetchall()
+        repeated = client.post("/api/demo/simulate-confusion")
         second = client.post("/api/demo/simulate-confusion", json={"count": 2})
         with connect(app.state.confusion_service.database_path) as connection:
             added = connection.execute(
                 "SELECT event_key, user_id, slide_id, is_simulated FROM confusion_events "
                 "WHERE event_key LIKE 'demo-sim-%' ORDER BY event_key"
             ).fetchall()
+        users = client.get("/api/users").json()
 
     assert first.status_code == 200
-    assert first.json()["added_events"] == 5
-    assert first.json()["pulse"]["total_events"] == 10
+    assert first.json()["added_events"] == 20
+    assert first.json()["simulated_students"] == 20
+    assert len(first_run_users) == 20
+    assert first.json()["pulse"]["total_events"] == 25
+    assert repeated.json()["pulse"]["total_events"] == 25
     assert second.status_code == 200
     assert second.json()["added_events"] == 2
-    assert second.json()["pulse"]["total_events"] == 12
-    assert len(added) == 7
-    assert [row["event_key"] for row in added] == [f"demo-sim-{i}" for i in range(1, 8)]
+    assert second.json()["pulse"]["total_events"] == 7
+    assert len(added) == 2
+    assert [row["event_key"] for row in added] == [f"demo-sim-{i:02d}" for i in range(1, 3)]
     assert all(row["is_simulated"] == 1 for row in added)
-    assert all(row["user_id"] in {event["user_id"] for event in DEMO_CONFUSION_EVENTS} for row in added)
+    assert len({row["user_id"] for row in added}) == 2
+    assert all(user["id"] not in {item["id"] for item in DEMO_CLASSROOM_STUDENTS} for user in users)
 
 
 def test_simulate_confusion_accepts_zero_and_rejects_negative_count(tmp_path) -> None:
     with TestClient(create_app(tmp_path / "demo.sqlite3")) as client:
         zero = client.post("/api/demo/simulate-confusion", json={"count": 0})
         negative = client.post("/api/demo/simulate-confusion", json={"count": -1})
+        over_capacity = client.post("/api/demo/simulate-confusion", json={"count": 21})
     assert zero.status_code == 200
     assert zero.json()["added_events"] == 0
     assert zero.json()["pulse"]["total_events"] == 5
     assert negative.status_code == 422
+    assert over_capacity.status_code == 422
+
+
+def test_dashboard_aggregates_demo_class_diagnoses_and_source_counts_without_identities(tmp_path) -> None:
+    with TestClient(create_app(tmp_path / "classroom.sqlite3")) as client:
+        before = client.get("/api/dashboard/summary").json()
+        response = client.post("/api/demo/simulate-confusion")
+        summary = client.get("/api/dashboard/summary").json()
+
+    assert response.status_code == 200
+    assert summary["simulated_event_count"] == 25  # Five seeded demo reports plus this run.
+    assert summary["genuine_event_count"] == 0
+    assert summary["cohort_mastery"] == before["cohort_mastery"]
+    assert all(row["simulated_count"] == row["total_count"] for row in summary["by_concept"])
+    assert any(row["prerequisite_gap_count"] > 0 for row in summary["by_concept"])
+    assert any(row["current_topic_count"] > 0 for row in summary["by_concept"])
+    assert any(row["prerequisite_gap_student_count"] > 0 for row in summary["by_concept"])
+    assert any(row["direct_confusion_student_count"] > 0 for row in summary["by_concept"])
+    assert not any(str(student_id) in str(summary) for student_id in [item["id"] for item in DEMO_CLASSROOM_STUDENTS])
 
 
 def test_demo_reset_restores_seed_progress_and_events_but_preserves_other_user_data(tmp_path) -> None:
@@ -97,3 +127,55 @@ def test_demo_reset_restores_seed_progress_and_events_but_preserves_other_user_d
     assert intervention_count == result_count == 0
     assert external["xp"] == 77
     assert external_mastery["score"] == 0.91
+
+
+def test_clear_classroom_simulation_preserves_real_reports_progress_and_uploaded_slides(tmp_path) -> None:
+    app = create_app(tmp_path / "clear-classroom.sqlite3")
+    with TestClient(app) as client:
+        report = client.post("/api/confusion", json={
+            "user_id": "alex", "slide_id": 8, "concept_id": "expected_value",
+            "highlighted_term": "Expected Value",
+        })
+        assert report.status_code == 200
+        client.post("/api/demo/simulate-confusion")
+        answers = client.get("/api/assessments", params={"concept_id": "prob_basics"}).json()
+        submission = client.post("/api/assessments/submit", json={
+            "user_id": "alex", "concept_id": "prob_basics",
+            "answers": [{"assessment_id": row["id"], "selected_index": 0} for row in answers],
+        })
+        assert submission.status_code == 200
+        progress_before = client.get("/api/students/alex/progress").json()
+
+        with connect(app.state.confusion_service.database_path) as connection:
+            pdf_bytes = b"%PDF-1.4 classroom preservation fixture"
+            connection.execute(
+                """INSERT INTO documents
+                   (id, module_id, concept_id, original_filename, uploader_id, file_size,
+                    page_count, sha256, uploaded_at, pdf_bytes)
+                   VALUES ('classroom-doc', 'probability_statistics', 'pdf', 'Week.pdf', 'lecturer',
+                    ?, 1, ?, '2026-01-01T00:00:00+00:00', ?)""",
+                (len(pdf_bytes), "a" * 64, pdf_bytes),
+            )
+            connection.execute(
+                """INSERT INTO slides
+                   (module_id, slide_number, slide_order, concept_id, title, content_md,
+                    key_terms_json, source_type, document_id, page_number)
+                   VALUES ('probability_statistics', 11, 11, 'pdf', 'Week.pdf page 1', 'Uploaded page',
+                    '[]', 'uploaded', 'classroom-doc', 1)"""
+            )
+            uploaded_slide_id = connection.execute(
+                "SELECT id FROM slides WHERE document_id = 'classroom-doc'"
+            ).fetchone()[0]
+
+        cleared = client.post("/api/demo/reset-simulated-confusion")
+        summary = client.get("/api/dashboard/summary").json()
+        progress_after = client.get("/api/students/alex/progress").json()
+
+    assert cleared.status_code == 200
+    assert cleared.json()["removed_events"] == 20
+    assert cleared.json()["pulse"]["total_events"] == 6  # Seed reports plus genuine report.
+    assert summary["simulated_event_count"] == 5
+    assert summary["genuine_event_count"] == 1
+    assert progress_after["total_xp"] == progress_before["total_xp"]
+    assert progress_after["mastered_concepts"] == progress_before["mastered_concepts"]
+    assert app.state.confusion_service.slide_repository.get_slide(uploaded_slide_id) is not None

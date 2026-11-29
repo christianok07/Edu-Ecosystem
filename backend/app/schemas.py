@@ -85,7 +85,7 @@ class MentorPreferences(BaseModel):
 
 
 class SimulateConfusionRequest(BaseModel):
-    count: int = Field(default=5, ge=0)
+    count: int = Field(default=20, ge=0, le=20)
 
 
 class ModuleResponse(BaseModel):

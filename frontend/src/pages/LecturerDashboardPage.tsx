@@ -1,11 +1,13 @@
 import {
+  Activity,
   AlertCircle,
-  BarChart3,
   CheckCircle2,
   FileText,
   FileUp,
   LoaderCircle,
+  Play,
   RefreshCw,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -13,6 +15,7 @@ import { apiClient, ApiError } from "../api/client";
 import { useAppContext } from "../state/AppContext";
 import type {
   DocumentMetadata,
+  DashboardSummaryResponse,
   ModuleSummary,
   ReclassifiedDocumentResponse,
   Slide,
@@ -57,12 +60,65 @@ export function LecturerDashboardPage() {
   const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
+  const [simulationAction, setSimulationAction] = useState<"simulate" | "clear" | null>(null);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [simulationMessage, setSimulationMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const currentContextRef = useRef({ moduleId, lecturerId });
   currentContextRef.current = { moduleId, lecturerId };
   const contextIsCurrent = (expectedModuleId: string, expectedLecturerId: string) =>
     currentContextRef.current.moduleId === expectedModuleId &&
     currentContextRef.current.lecturerId === expectedLecturerId;
+
+  const refreshAnalytics = useCallback(async () => {
+    setIsLoadingAnalytics(true);
+    setAnalyticsError(null);
+    try {
+      setDashboardSummary(await apiClient.getDashboardSummary());
+    } catch (error) {
+      setAnalyticsError(messageFor(error, "Could not load lecturer analytics."));
+    } finally {
+      setIsLoadingAnalytics(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAnalytics();
+  }, [refreshAnalytics]);
+
+  async function handleSimulateClassroom() {
+    if (!isLecturer) return;
+    setAnalyticsError(null);
+    setSimulationMessage(null);
+    setSimulationAction("simulate");
+    try {
+      const result = await apiClient.simulateConfusion(20);
+      setSimulationMessage(`Recorded ${result.added_events} confusion reports from ${result.simulated_students} distinct demo students.`);
+      await refreshAnalytics();
+    } catch (error) {
+      setAnalyticsError(messageFor(error, "The classroom simulation could not be run."));
+    } finally {
+      setSimulationAction(null);
+    }
+  }
+
+  async function handleClearSimulation() {
+    if (!isLecturer) return;
+    setAnalyticsError(null);
+    setSimulationMessage(null);
+    setSimulationAction("clear");
+    try {
+      const result = await apiClient.resetSimulatedConfusion();
+      setSimulationMessage(`Cleared ${result.removed_events} classroom simulation reports. Seeded reports, real reports, progress, and uploaded lecture files were preserved.`);
+      await refreshAnalytics();
+    } catch (error) {
+      setAnalyticsError(messageFor(error, "The classroom simulation could not be cleared."));
+    } finally {
+      setSimulationAction(null);
+    }
+  }
 
   useEffect(() => {
     setIsUploading(false);
@@ -381,15 +437,86 @@ export function LecturerDashboardPage() {
         )}
       </section>
 
-      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-          <BarChart3 className="h-4 w-4 text-indigo-600" />
-          <span>Lecturer confusion analytics</span>
+      <section aria-labelledby="pulse-title" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex flex-col justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white p-5 sm:flex-row sm:items-center sm:p-6">
+          <div className="flex items-start gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><Activity aria-hidden="true" className="h-5 w-5" /></span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="pulse-title" className="text-lg font-semibold text-slate-900">Classroom Confusion Pulse</h2>
+                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">Demo only</span>
+              </div>
+              <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-600">Create a repeatable 20-student classroom run, then inspect anonymous concept and slide aggregates from persisted confusion records.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 sm:shrink-0">
+            <button type="button" onClick={() => void handleSimulateClassroom()} disabled={!isLecturer || simulationAction !== null} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300">
+              {simulationAction === "simulate" ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Play aria-hidden="true" className="h-4 w-4" />}
+              Simulate 20 students
+            </button>
+            <button type="button" onClick={() => void handleClearSimulation()} disabled={!isLecturer || simulationAction !== null} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
+              {simulationAction === "clear" ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden="true" className="h-4 w-4" />}
+              Clear simulated reports
+            </button>
+            <button type="button" onClick={() => void refreshAnalytics()} disabled={isLoadingAnalytics || simulationAction !== null} aria-label="Refresh lecturer analytics" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50">
+              <RefreshCw aria-hidden="true" className={`h-4 w-4 ${isLoadingAnalytics ? "animate-spin" : ""}`} />Refresh
+            </button>
+          </div>
         </div>
-        <p className="mt-1.5 text-sm text-slate-600">
-          Aggregate confusion hotspots, prerequisite-gap trends, cohort mastery, and highlighted terms remain available in the dashboard API.
-        </p>
-      </div>
+
+        <div className="space-y-5 p-5 sm:p-6">
+          {!isLecturer && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Select the lecturer persona to run the classroom demo controls.</p>}
+          <p className="text-xs leading-5 text-slate-500">Simulation runs replace the previous generated batch. Clearing removes only generated classroom events; the five seeded demo reports remain. Genuine reports and student progress are retained.</p>
+          {simulationMessage && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{simulationMessage}</p>}
+          {analyticsError && <p role="alert" className="flex gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />{analyticsError}</p>}
+
+          {isLoadingAnalytics && !dashboardSummary ? <p className="text-sm text-slate-500">Loading aggregate confusion data…</p> : dashboardSummary && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">All reports</p><p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{dashboardSummary.total_events}</p></div>
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Simulated</p><p className="mt-1 text-2xl font-bold tabular-nums text-indigo-950">{dashboardSummary.simulated_event_count}</p></div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Genuine</p><p className="mt-1 text-2xl font-bold tabular-nums text-emerald-950">{dashboardSummary.genuine_event_count}</p></div>
+              </div>
+
+              <div className="grid gap-5 xl:grid-cols-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Concept hotspots</h3>
+                  <p className="mt-1 text-xs text-slate-500">Aggregate counts only; no student identities are shown.</p>
+                  <ul className="mt-3 space-y-3">
+                    {[...dashboardSummary.by_concept].sort((a, b) => b.total_count - a.total_count || a.concept_id.localeCompare(b.concept_id)).map((concept) => {
+                      const maxCount = Math.max(1, ...dashboardSummary.by_concept.map((item) => item.total_count));
+                      return <li key={concept.concept_id} className="rounded-xl border border-slate-100 p-3">
+                        <div className="flex items-start justify-between gap-3"><span className="text-sm font-semibold text-slate-800">{concept.title}</span><span className="text-sm font-bold tabular-nums text-slate-900">{concept.total_count}</span></div>
+                        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-rose-500 transition-all" style={{ width: `${concept.total_count / maxCount * 100}%` }} /></div>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                          <span>{concept.prerequisite_gap_count} prerequisite-related</span>
+                          <span>{concept.direct_confusion_count} direct/current-topic</span>
+                          {concept.prerequisite_gap_student_count > 0 && <span className="font-semibold text-amber-800">{concept.prerequisite_gap_student_count} students may need prerequisite intervention</span>}
+                          <span className="text-indigo-700">{concept.simulated_count} demo · {concept.genuine_count} genuine</span>
+                        </div>
+                      </li>;
+                    })}
+                  </ul>
+                </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Slides with most reports</h3>
+                  <p className="mt-1 text-xs text-slate-500">Prioritize slides with repeated prerequisite gaps.</p>
+                  {dashboardSummary.by_slide.length === 0 ? <p className="mt-3 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No slide-linked reports yet.</p> : (
+                    <ul className="mt-3 space-y-2">
+                      {dashboardSummary.by_slide.slice(0, 8).map((slide) => <li key={slide.slide_id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 p-3">
+                        <div className="min-w-0"><p className="text-sm font-medium text-slate-800">Slide {slide.slide_number}: {slide.title}</p><p className="mt-1 text-xs text-slate-500">{slide.prerequisite_gap_count} prerequisite-related · {slide.direct_confusion_count} direct</p></div>
+                        <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-700">{slide.count}</span>
+                      </li>)}
+                    </ul>
+                  )}
+                  {dashboardSummary.top_terms.length > 0 && <div className="mt-5"><h3 className="text-sm font-semibold text-slate-900">Frequently highlighted terms</h3><div className="mt-2 flex flex-wrap gap-2">{dashboardSummary.top_terms.slice(0, 8).map((term) => <span key={term.term} className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700">{term.term} <strong className="ml-1 text-slate-900">{term.count}</strong></span>)}</div></div>}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

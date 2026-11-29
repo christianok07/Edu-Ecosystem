@@ -69,7 +69,7 @@ class PeerMatchingService:
     ) -> list[dict[str, Any]]:
         users = connection.execute(
             """SELECT id, name, xp, mentor_opt_in, is_available
-               FROM users WHERE role = 'student' AND id != ?""",
+               FROM users WHERE role = 'student' AND is_simulation_persona = 0 AND id != ?""",
             (requester_id,),
         ).fetchall()
         eligible: list[tuple[tuple[float, float, int, int, str], dict[str, Any]]] = []
