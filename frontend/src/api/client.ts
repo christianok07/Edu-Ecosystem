@@ -8,6 +8,8 @@ import type {
   ConfusionResponse,
   DashboardSummaryResponse,
   HealthResponse,
+  DocumentMetadata,
+  ModuleSummary,
   MentorPreferencesRequest,
   MentorPreferencesResponse,
   PeerHelpCompleteResponse,
@@ -15,10 +17,12 @@ import type {
   PeerHelpStartResponse,
   PeerMatchResponse,
   ResetDemoResponse,
+  ReclassifiedDocumentResponse,
   SimulateConfusionResponse,
   Slide,
   StudentProgressResponse,
   User,
+  UploadedDocumentResponse,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -35,7 +39,9 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (init?.body && !headers.has("Content-Type")) {
+  const isMultipartBody =
+    typeof FormData !== "undefined" && init?.body instanceof FormData;
+  if (init?.body && !isMultipartBody && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -85,6 +91,45 @@ export const apiClient = {
     return request<User[]>("/api/users");
   },
 
+  getModules(): Promise<ModuleSummary[]> {
+    return request<ModuleSummary[]>("/api/modules");
+  },
+
+  getModuleDocuments(moduleId: string): Promise<DocumentMetadata[]> {
+    return request<DocumentMetadata[]>(
+      `/api/modules/${encodeURIComponent(moduleId)}/documents`
+    );
+  },
+
+  uploadModuleDocument(
+    moduleId: string,
+    file: File,
+    conceptId: string,
+    lecturerId: string
+  ): Promise<UploadedDocumentResponse> {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("concept_id", conceptId);
+    body.append("lecturer_id", lecturerId);
+    return request<UploadedDocumentResponse>(
+      `/api/modules/${encodeURIComponent(moduleId)}/documents`,
+      { method: "POST", body }
+    );
+  },
+
+  reclassifyModuleDocument(
+    moduleId: string,
+    documentId: string,
+    lecturerId: string
+  ): Promise<ReclassifiedDocumentResponse> {
+    const body = new FormData();
+    body.append("lecturer_id", lecturerId);
+    return request<ReclassifiedDocumentResponse>(
+      `/api/modules/${encodeURIComponent(moduleId)}/documents/${encodeURIComponent(documentId)}/reclassify`,
+      { method: "POST", body }
+    );
+  },
+
   updateMentorPreferences(
     userId: string,
     payload: MentorPreferencesRequest
@@ -103,6 +148,12 @@ export const apiClient = {
       ? `?concept_id=${encodeURIComponent(conceptId)}`
       : "";
     return request<Slide[]>(`/api/slides${query}`);
+  },
+
+  getModuleSlides(moduleId: string): Promise<Slide[]> {
+    return request<Slide[]>(
+      `/api/slides?module_id=${encodeURIComponent(moduleId)}`
+    );
   },
 
   getConceptGraph(userId: string): Promise<ConceptGraphResponse> {

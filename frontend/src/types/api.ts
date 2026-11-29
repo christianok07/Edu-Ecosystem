@@ -54,6 +54,41 @@ export interface Slide {
   page_number?: number;
 }
 
+export interface ModuleSummary {
+  id: string;
+  title: string;
+}
+
+export interface DocumentMetadata {
+  id: string;
+  module_id: string;
+  concept_id: string;
+  original_filename: string;
+  uploader_id: string;
+  file_size: number;
+  page_count: number;
+  sha256: string;
+  uploaded_at: string;
+}
+
+export interface UploadedSlideSummary {
+  id: number;
+  slide_number: number;
+  page_number: number;
+  concept_id: string;
+  title: string;
+}
+
+export interface UploadedDocumentResponse {
+  document: DocumentMetadata;
+  slides: UploadedSlideSummary[];
+}
+
+export interface ReclassifiedDocumentResponse {
+  document_id: string;
+  slides: UploadedSlideSummary[];
+}
+
 export interface GraphNode {
   id: string;
   title: string;
