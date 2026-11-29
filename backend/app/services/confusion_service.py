@@ -14,6 +14,7 @@ from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO
 from app.services.concept_recognition import ConceptRecognizer
 from app.services.graph_service import ConceptGraph, build_concept_graph
 from app.services.llm_service import BridgeExplanationService, StudentKnowledgeContext
+from app.services.slide_repository import SlideRepository
 
 
 class ConfusionService:
@@ -27,6 +28,7 @@ class ConfusionService:
         self.graph = graph or build_concept_graph()
         self.bridge = bridge or BridgeExplanationService(graph=self.graph)
         self._slides_by_id = {int(slide["id"]): slide for slide in SLIDES}
+        self.slide_repository = SlideRepository(str(database_path))
         self.concept_recognizer = ConceptRecognizer(self.graph)
 
     def initialize(self) -> None:
@@ -88,6 +90,7 @@ class ConfusionService:
                         "2026-01-01T12:00:00+00:00",
                     ),
                 )
+        self.slide_repository.seed_demo_content()
 
     def simulate_confusion(self, count: int = 5) -> dict[str, Any]:
         """Add deterministic simulated confusion events and return the refreshed pulse."""

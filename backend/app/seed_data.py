@@ -1,5 +1,10 @@
 """Authored mock lecture slides for the Probability and Statistics demo."""
 
+DEMO_MODULE = {
+    "id": "probability_statistics",
+    "title": "Probability and Statistics",
+}
+
 SLIDES: tuple[dict[str, object], ...] = (
     {
         "id": 1, "slide_number": 1, "concept_id": "prob_basics",

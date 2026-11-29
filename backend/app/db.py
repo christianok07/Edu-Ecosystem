@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from collections.abc import Iterator
 
+from app.config import MAX_PDF_UPLOAD_BYTES
+
 
 @contextmanager
 def connect(database_path: str | Path) -> Iterator[sqlite3.Connection]:
@@ -28,7 +30,7 @@ def connect(database_path: str | Path) -> Iterator[sqlite3.Connection]:
 def initialize_database(database_path: str | Path) -> None:
     with connect(database_path) as connection:
         connection.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -42,6 +44,57 @@ def initialize_database(database_path: str | Path) -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS modules (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS documents (
+                id TEXT PRIMARY KEY,
+                module_id TEXT NOT NULL REFERENCES modules(id),
+                concept_id TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                uploader_id TEXT NOT NULL REFERENCES users(id),
+                file_size INTEGER NOT NULL CHECK (
+                    file_size > 0 AND file_size <= {MAX_PDF_UPLOAD_BYTES}
+                ),
+                page_count INTEGER NOT NULL CHECK (page_count > 0),
+                sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+                uploaded_at TEXT NOT NULL,
+                pdf_bytes BLOB NOT NULL CHECK (
+                    length(pdf_bytes) = file_size AND length(pdf_bytes) <= {MAX_PDF_UPLOAD_BYTES}
+                )
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_documents_module ON documents(module_id);
+
+            CREATE TABLE IF NOT EXISTS slides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                module_id TEXT NOT NULL REFERENCES modules(id),
+                slide_number INTEGER NOT NULL,
+                slide_order INTEGER NOT NULL,
+                concept_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content_md TEXT NOT NULL,
+                key_terms_json TEXT NOT NULL DEFAULT '[]',
+                source_type TEXT NOT NULL CHECK (source_type IN ('seed', 'uploaded')),
+                document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+                page_number INTEGER,
+                UNIQUE(module_id, slide_order),
+                UNIQUE(document_id, page_number),
+                CHECK (
+                    (source_type = 'seed' AND document_id IS NULL AND page_number IS NULL)
+                    OR
+                    (source_type = 'uploaded' AND document_id IS NOT NULL
+                     AND page_number IS NOT NULL AND page_number > 0)
+                )
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_slides_module_concept
+                ON slides(module_id, concept_id, slide_order);
+            CREATE INDEX IF NOT EXISTS idx_slides_document
+                ON slides(document_id, page_number);
 
             CREATE TABLE IF NOT EXISTS student_mastery (
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
