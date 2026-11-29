@@ -37,12 +37,12 @@ Canonical initial edges:
 This is a DAG with branching. The graph service must support arbitrary DAG traversal within this seeded scope, not hardcoded chain behavior.
 
 ### Slide seed
-Seed 10 slides, two per concept, with content, key terms and concept links. Slide content is authored seed material and must be the only citation source for demo explanations. Seed content should be internally consistent with the concept graph.
+Seed 10 slides, two per concept, with content, key terms and concept links. Seed content should be internally consistent with the concept graph. Seeded and lecturer-uploaded persisted slide content may support explanations; all cited excerpts and their source metadata must be validated against the slide repository.
 
 ### Lecturer PDF uploads
-Phase 8 supports text-based PDF uploads to a module. Each upload is manually assigned one existing concept in that module's supported graph; this does not add or alter prerequisite edges. The backend stores the original filename, uploader, byte size, page count, SHA-256 hash, timestamp, PDF bytes, and one persisted slide row per source page. Blank pages retain their original page numbers. The upload limit is 10 MiB and 50 pages. Encrypted, malformed, or image-only PDFs are rejected; OCR is not supported.
+Phase 8 supports text-based PDF uploads to a module. The lecturer selects an existing concept in that module's supported graph as the document fallback; each page is then classified independently where deterministic evidence is sufficient. This does not add or alter prerequisite edges. The backend stores the original filename, uploader, byte size, page count, SHA-256 hash, timestamp, PDF bytes, and one persisted slide row per source page. Blank pages retain their original page numbers. The upload limit is 10 MiB and 50 pages. Encrypted, malformed, or image-only PDFs are rejected; OCR is not supported.
 
-The existing `GET /api/slides` response and the current AI Tutor citation source remain unchanged in this task. Uploaded slides become available through the slide repository, but AI Tutor retrieval/citations will only use them after a separately approved integration task. Re-uploading the same PDF hash to the same module is rejected with HTTP 400; the same bytes may be uploaded to a different module.
+Seeded slide response fields remain unchanged. `GET /api/slides` and the AI Tutor use persisted seeded and uploaded slides. Re-uploading the same PDF hash to the same module is rejected with HTTP 400; the same bytes may be uploaded to a different module.
 
 ### Users
 Seed four students and one lecturer for demonstration. The user list may include role and XP for the demo switcher. Do not expose student identities in lecturer confusion aggregates.
@@ -95,7 +95,7 @@ For each concept:
 - Retrieve at most three relevant slides for a bridge explanation.
 - When `highlighted_term` is supplied, identify direct-support slide excerpts separately from prerequisite-focus context. Direct-support excerpts must substantively contain the selected term or the meaningful terms in a custom question; incidental token overlap is insufficient.
 - A prerequisite-focus slide may inform diagnosis and recommendations, but it must not be used as evidence that the highlighted term itself is explained. For a highlighted-term/question request, the explanation provider and lecture citations use only direct-support excerpts. Prerequisite recommendations remain separate.
-- Grounded citations must point to real seeded slide IDs and should be verifiable against returned/seeded content.
+- Grounded citations must point to real persisted slide IDs and be verifiable against the stored slide content. Uploaded-slide citations also include the persisted document ID, original filename, and original PDF page number.
 - If highlighted text is supplied, retrieval must evaluate whether it is actually supported by retrieved content. If no adequate evidence exists, return `no_matching_material`, empty citations, and a clear explanation that the supplied module materials do not substantiate the request.
 - AI provider abstraction is optional for the MVP, and must support a deterministic fallback. The fallback must use the same evidence rules.
 - External LLM use (if enabled) must be configured by environment variables; never hardcode keys. Validate citations against the retrieved slide IDs and fall back on provider failure or invalid output.
@@ -125,7 +125,7 @@ The sample object is illustrative. Seeded user IDs/names may be adjusted in seed
 
 ### Slides
 `GET /api/slides`
-Optional query: `concept_id`.
+Optional query parameters: `module_id`, `concept_id`. Both filters may be supplied together. Unknown module or concept IDs return 404. Results are ordered by module ID, then module slide order, then stable slide ID.
 
 Response array:
 ```json
@@ -141,6 +141,21 @@ Response array:
 ]
 ```
 
+Seeded slides retain exactly the fields above. Uploaded slides include the same fields plus verified source metadata:
+```json
+{
+  "id": 11,
+  "slide_number": 11,
+  "concept_id": "pdf",
+  "title": "lecture.pdf — page 1",
+  "content_md": "Text extracted from the PDF page.",
+  "key_terms": [],
+  "document_id": "server-generated document ID",
+  "document_name": "lecture.pdf",
+  "page_number": 1
+}
+```
+
 ### Modules and lecturer PDF documents
 `GET /api/modules`
 
@@ -153,7 +168,7 @@ Returns available modules with stable IDs:
 
 `POST /api/modules/{module_id}/documents`
 
-Accepts `multipart/form-data` fields `file` (PDF), `concept_id` (an existing concept in the module graph), and `lecturer_id` (a seeded lecturer persona). The lecturer ID check is a demo persona check, not authentication. The server generates document and slide IDs; clients must not submit IDs or page numbers. All pages are associated with the submitted concept. Uploaded slides are appended after the module's current slides; `slide_number` is the module ordering and `page_number` is the original 1-based PDF page.
+Accepts `multipart/form-data` fields `file` (PDF), `concept_id` (an existing concept in the module graph, used as the fallback page classification), and `lecturer_id` (a seeded lecturer persona). The lecturer ID check is a demo persona check, not authentication. The server generates document and slide IDs; clients must not submit IDs or page numbers. Each page is classified deterministically from its extracted text and supported concept vocabulary; short continuation fragments may inherit a nearby confidently classified page, including across a short run of continuation pages. Ambiguous pages retain the submitted concept. The classifier recognizes Probability Basics topics including axioms, sample spaces, classical, geometric, and conditional probability. The filename is not classification evidence, and probability wording alone or a bare `PDF` abbreviation does not identify the probability-density concept. This is a small rule-based classifier for the seeded graph: terminology outside its supported signals or genuinely ambiguous pages can retain an incorrect lecturer fallback and should be reviewed. The document retains the submitted concept while each slide stores its own assigned concept. Uploaded slides are appended after the module's current slides; `slide_number` is the module ordering and `page_number` is the original 1-based PDF page.
 
 Response (`201 Created`):
 ```json
@@ -177,6 +192,10 @@ Response (`201 Created`):
 ```
 
 Re-uploading the same SHA-256 content to the same module returns HTTP 400 and creates no rows. Unknown modules return 404, unsupported concepts return 422, invalid lecturer personas return 400, oversized files return 413, and invalid/encrypted/image-only PDFs return 422. Document/page writes are atomic.
+
+`POST /api/modules/{module_id}/documents/{document_id}/reclassify`
+
+Accepts `multipart/form-data` with `lecturer_id` (a seeded lecturer persona). It re-extracts the already stored PDF and updates the concept assignment on its existing slide rows in place. The response contains `document_id` and the page slide summaries (`id`, `slide_number`, `page_number`, `concept_id`, `title`). Repeated calls are idempotent; document IDs, slide IDs, content, source page numbers, and order are preserved. Unknown modules/documents return 404; invalid lecturer personas return 400. Classification limitations and fallback behavior are the same as for upload.
 
 `GET /api/modules/{module_id}/documents`
 
@@ -261,6 +280,21 @@ Response:
 }
 ```
 `grounded_status` values remain `grounded` or `no_matching_material` and describe whether the supplied lecture material supports the explanation. `explanation_source` is one of `lecture_grounded`, `additional_ai`, or `unavailable`. Existing lecture-grounded explanations use `lecture_grounded`; responses with no matching lecture material currently use `unavailable`.
+
+Citation `slide_id`, `slide_number`, `title`, and `excerpt` are validated against the persisted slide repository. For uploaded pages only, a citation additionally includes `document_id`, `document_name`, and `page_number`; `page_number` is the original 1-based PDF page. Seeded-slide citations retain their existing fields. For highlighted-term or question requests, citations refer only to direct-support excerpts; prerequisite-focus material remains separate context and is not cited as evidence for the selected term.
+
+Example uploaded-page citation:
+```json
+{
+  "slide_id": 11,
+  "slide_number": 11,
+  "title": "density-week.pdf — page 1",
+  "excerpt": "A probability density function uses a normalizing constant.",
+  "document_id": "server-generated document ID",
+  "document_name": "density-week.pdf",
+  "page_number": 1
+}
+```
 
 A future supplemental AI explanation may use `grounded_status: "no_matching_material"` with `explanation_source: "additional_ai"`. Such an explanation must be clearly labelled as additional AI-generated material, must not imply that it appears in the lecture notes, and must return no lecture citations. An unavailable response must not invent citations or unsupported facts and must state that no reliable explanation is available.
 

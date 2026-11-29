@@ -61,7 +61,7 @@ export function SlideStudyPage() {
       .getSlides()
       .then((data) => {
         if (!active || requestId !== requestNumber.current) return;
-        setSlides([...data].sort((a, b) => a.slide_number - b.slide_number));
+        setSlides(data);
       })
       .catch((reason: unknown) => {
         if (!active || requestId !== requestNumber.current) return;
@@ -312,6 +312,11 @@ export function SlideStudyPage() {
               <span>{conceptTitle}</span>
             </div>
             <h2 className="mt-3 text-2xl font-semibold leading-tight tracking-tight text-slate-950 sm:text-3xl">{currentSlide.title}</h2>
+            {currentSlide.document_name && currentSlide.page_number !== undefined && (
+              <p className="mt-2 text-xs font-medium text-slate-500">
+                Source: {currentSlide.document_name} · PDF page {currentSlide.page_number}
+              </p>
+            )}
           </div>
 
           <section

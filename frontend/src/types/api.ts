@@ -49,6 +49,9 @@ export interface Slide {
   title: string;
   content_md: string;
   key_terms: string[];
+  document_id?: string;
+  document_name?: string;
+  page_number?: number;
 }
 
 export interface GraphNode {
@@ -116,6 +119,9 @@ export interface CitationResponse {
   slide_number: number;
   title: string;
   excerpt: string;
+  document_name?: string | null;
+  document_id?: string | null;
+  page_number?: number | null;
 }
 
 export interface LearningRecommendation {

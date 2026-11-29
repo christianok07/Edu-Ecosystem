@@ -11,7 +11,7 @@ def _service(request: Request) -> ConfusionService:
     return request.app.state.confusion_service
 
 
-@router.post("", response_model=ConfusionResponse)
+@router.post("", response_model=ConfusionResponse, response_model_exclude_unset=True)
 def submit_confusion(payload: ConfusionRequest, request: Request) -> dict:
     try:
         return _service(request).submit(

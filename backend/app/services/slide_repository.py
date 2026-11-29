@@ -80,6 +80,7 @@ class SlideRepository:
         uploader_id: str,
         pdf_bytes: bytes,
         extracted: ExtractedPdfDocument,
+        page_concept_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """Persist a document and all extracted pages in one transaction.
 
@@ -93,6 +94,9 @@ class SlideRepository:
             page.page_number for page in extracted.pages
         ] != list(range(1, extracted.total_page_count + 1)):
             raise ValueError("Extracted PDF pages do not preserve the source page sequence")
+        concepts = page_concept_ids or [concept_id] * len(extracted.pages)
+        if len(concepts) != len(extracted.pages):
+            raise ValueError("A concept assignment is required for every PDF page")
 
         document_id = str(uuid4())
         uploaded_at = datetime.now(timezone.utc).isoformat()
@@ -124,7 +128,7 @@ class SlideRepository:
                 (module_id,),
             ).fetchone()[0])
             created_slides: list[dict[str, Any]] = []
-            for page in extracted.pages:
+            for page, page_concept_id in zip(extracted.pages, concepts, strict=True):
                 slide_order += 1
                 title = f"{metadata.original_filename} — page {page.page_number}"
                 cursor = connection.execute(
@@ -133,7 +137,7 @@ class SlideRepository:
                         content_md, key_terms_json, source_type, document_id, page_number)
                        VALUES (?, ?, ?, ?, ?, ?, '[]', 'uploaded', ?, ?)""",
                     (
-                        module_id, slide_order, slide_order, concept_id, title,
+                        module_id, slide_order, slide_order, page_concept_id, title,
                         page.text, document_id, page.page_number,
                     ),
                 )
@@ -141,7 +145,7 @@ class SlideRepository:
                     "id": int(cursor.lastrowid),
                     "slide_number": slide_order,
                     "page_number": page.page_number,
-                    "concept_id": concept_id,
+                    "concept_id": page_concept_id,
                     "title": title,
                 })
 
@@ -157,6 +161,53 @@ class SlideRepository:
             "uploaded_at": uploaded_at,
         }
         return {"document": document, "slides": created_slides}
+
+    def get_document_for_reclassification(self, module_id: str, document_id: str) -> dict[str, Any] | None:
+        """Load stored PDF bytes and its lecturer-selected fallback concept internally."""
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT id, module_id, concept_id, original_filename, page_count, pdf_bytes
+                   FROM documents WHERE id = ? AND module_id = ?""",
+                (document_id, module_id),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def reclassify_uploaded_document(
+        self,
+        module_id: str,
+        document_id: str,
+        page_concept_ids: list[str],
+    ) -> list[dict[str, Any]] | None:
+        """Update existing page classifications atomically without creating rows."""
+        with connect(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            document = connection.execute(
+                "SELECT page_count FROM documents WHERE id = ? AND module_id = ?",
+                (document_id, module_id),
+            ).fetchone()
+            if document is None:
+                return None
+            pages = connection.execute(
+                """SELECT id, slide_number, page_number, concept_id, title
+                   FROM slides WHERE document_id = ? ORDER BY page_number""",
+                (document_id,),
+            ).fetchall()
+            if len(pages) != document["page_count"] or len(page_concept_ids) != len(pages):
+                raise ValueError("Stored document pages do not match its page count")
+            result: list[dict[str, Any]] = []
+            for page, concept_id in zip(pages, page_concept_ids, strict=True):
+                connection.execute(
+                    "UPDATE slides SET concept_id = ? WHERE id = ?",
+                    (concept_id, page["id"]),
+                )
+                result.append({
+                    "id": int(page["id"]),
+                    "slide_number": int(page["slide_number"]),
+                    "page_number": int(page["page_number"]),
+                    "concept_id": concept_id,
+                    "title": page["title"],
+                })
+        return result
 
     def list_slides(
         self,

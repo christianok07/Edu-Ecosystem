@@ -27,6 +27,10 @@ def test_confusion_submission_stores_event_and_returns_diagnosis_bridge(tmp_path
         assert body["event_id"] > 5
         assert body["intervention"]["grounded_status"] == "grounded"
         assert body["intervention"]["citations"]
+        assert all(
+            "document_id" not in citation and "document_name" not in citation and "page_number" not in citation
+            for citation in body["intervention"]["citations"]
+        )
         assert body["intervention"]["explanation_source"] == "lecture_grounded"
         recommendations = body["intervention"]["learning_recommendations"]
         assert [item["concept_id"] for item in recommendations] == ["pdf"]

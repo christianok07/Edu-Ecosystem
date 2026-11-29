@@ -120,6 +120,114 @@ def test_multi_page_upload_preserves_pdf_page_numbers_and_appends_order(tmp_path
     ]
 
 
+def test_upload_classifies_mixed_topic_pages_without_changing_seed_slides(tmp_path) -> None:
+    app = create_app(tmp_path / "classified-upload.sqlite3")
+    with TestClient(app) as client:
+        response = _upload(
+            client,
+            _pdf([
+                "A probability density function describes a continuous random variable.",
+                "The cumulative distribution function F(x) gives probability up to x.",
+                "Expected Value is a probability-weighted average of outcomes.",
+            ]),
+            "mixed.pdf",
+            concept_id="prob_basics",
+        )
+        slides = app.state.confusion_service.slide_repository.list_slides()
+
+    assert response.status_code == 201, response.text
+    assert [slide["id"] for slide in slides[:10]] == list(range(1, 11))
+    assert [slide["concept_id"] for slide in response.json()["slides"]] == [
+        "pdf", "cdf", "expected_value"
+    ]
+    assert [slide["page_number"] for slide in response.json()["slides"]] == [1, 2, 3]
+
+
+def test_ambiguous_upload_page_uses_selected_concept_not_filename(tmp_path) -> None:
+    app = create_app(tmp_path / "ambiguous-classified-upload.sqlite3")
+    with TestClient(app) as client:
+        response = _upload(
+            client,
+            _pdf(["Download the PDF file for the lecture."]),
+            "variance-probability-density-notes.pdf",
+            concept_id="variance",
+        )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["slides"][0]["concept_id"] == "variance"
+
+
+def test_reclassification_is_idempotent_and_does_not_duplicate_document_or_slides(tmp_path) -> None:
+    app = create_app(tmp_path / "reclassify-upload.sqlite3")
+    with TestClient(app) as client:
+        upload = _upload(
+            client,
+            _pdf([
+                "A probability density function describes a continuous random variable.",
+                "The cumulative distribution function F(x) gives probability up to x.",
+            ]),
+            "reclassify.pdf",
+            concept_id="prob_basics",
+        )
+        document_id = upload.json()["document"]["id"]
+        path = f"/api/modules/{DEMO_MODULE['id']}/documents/{document_id}/reclassify"
+        first = client.post(path, data={"lecturer_id": "lecturer"})
+        second = client.post(path, data={"lecturer_id": "lecturer"})
+        all_slides = app.state.confusion_service.slide_repository.list_slides()
+        documents = client.get(f"/api/modules/{DEMO_MODULE['id']}/documents").json()
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert [row["concept_id"] for row in first.json()["slides"]] == ["pdf", "cdf"]
+    assert [slide["id"] for slide in all_slides[:10]] == list(range(1, 11))
+    assert len(all_slides) == 12
+    assert len(documents) == 1
+
+
+def test_uploaded_slide_confusion_uses_repository_evidence_and_cites_original_pdf_page(tmp_path) -> None:
+    app = create_app(tmp_path / "uploaded-slide-tutor.sqlite3")
+    page_text = (
+        "A probability density function uses a normalizing constant. "
+        "The normalizing constant makes the integral equal to one."
+    )
+    with TestClient(app) as client:
+        upload = _upload(client, _pdf([page_text]), "density-week.pdf", concept_id="pdf")
+        assert upload.status_code == 201, upload.text
+        document = upload.json()["document"]
+        uploaded_slide = upload.json()["slides"][0]
+        response = client.post("/api/confusion", json={
+            "user_id": "alex",
+            "slide_id": uploaded_slide["id"],
+            "concept_id": "pdf",
+            "highlighted_term": "normalizing constant",
+        })
+        summary = client.get("/api/dashboard/summary").json()
+        pulse = client.get("/api/confusion/pulse").json()
+
+    assert response.status_code == 200, response.text
+    citations = response.json()["intervention"]["citations"]
+    uploaded_citations = [item for item in citations if item["slide_id"] == uploaded_slide["id"]]
+    assert len(uploaded_citations) == 1
+    citation = uploaded_citations[0]
+    assert citation["document_id"] == document["id"]
+    assert citation["document_name"] == "density-week.pdf"
+    assert citation["page_number"] == 1
+    assert citation["excerpt"] == page_text
+    # Prerequisite-focus material remains retrieval context, not direct evidence for this term.
+    assert all(item["slide_id"] == uploaded_slide["id"] for item in citations)
+    assert any(row["slide_id"] == uploaded_slide["id"] for row in pulse["by_slide"])
+    dashboard_slide = next(row for row in summary["by_slide"] if row["slide_id"] == uploaded_slide["id"])
+    assert dashboard_slide["count"] == 1
+    assert "user_id" not in summary
+
+    retrieval = app.state.confusion_service.bridge.retrieval.retrieve(
+        "pdf", search_term="normalizing constant", focus_concept_id="prob_basics"
+    )
+    assert [item["slide_id"] for item in retrieval["direct_support_slides"]] == [uploaded_slide["id"]]
+    assert retrieval["context_slides"]
+    assert all(item["concept_id"] == "prob_basics" for item in retrieval["context_slides"])
+
+
 @pytest.mark.parametrize(
     ("module_id", "form_data", "status"),
     [
@@ -219,7 +327,10 @@ def test_uploaded_document_and_pages_survive_demo_reset_and_seed_slides_stay_unc
     assert uploaded.status_code == 201
     assert reset.status_code == 200
     assert len(document_list) == 1
-    assert slides_after == seed_before
+    assert slides_after[:10] == seed_before
+    assert len(slides_after) == 11
+    assert slides_after[10]["document_id"] == uploaded.json()["document"]["id"]
+    assert slides_after[10]["page_number"] == 1
     assert len(seed_before) == 10
     with connect(app.state.confusion_service.database_path) as connection:
         uploaded_doc_count = connection.execute(
@@ -231,3 +342,56 @@ def test_uploaded_document_and_pages_survive_demo_reset_and_seed_slides_stay_unc
         ).fetchone()[0]
     assert uploaded_doc_count == 1
     assert uploaded_slide_count == 1
+
+
+def test_slide_api_returns_uploaded_pages_with_source_metadata_and_all_filters(tmp_path) -> None:
+    app = create_app(tmp_path / "persisted-slide-api.sqlite3")
+    with TestClient(app) as client:
+        seeded_before = client.get("/api/slides").json()
+        upload = _upload(
+            client,
+            _pdf(["PDF page one text.", "PDF page two text."]),
+            "uploaded-density.pdf",
+        )
+        all_slides = client.get("/api/slides").json()
+        by_module = client.get("/api/slides", params={"module_id": DEMO_MODULE["id"]}).json()
+        by_concept = client.get("/api/slides", params={"concept_id": "pdf"}).json()
+        combined = client.get(
+            "/api/slides",
+            params={"module_id": DEMO_MODULE["id"], "concept_id": "pdf"},
+        ).json()
+        repeated = client.get("/api/slides").json()
+
+    assert upload.status_code == 201
+    assert all_slides[:10] == seeded_before
+    assert [slide["id"] for slide in all_slides] == list(range(1, 13))
+    uploaded = all_slides[10:]
+    document_id = upload.json()["document"]["id"]
+    assert [slide["slide_number"] for slide in uploaded] == [11, 12]
+    assert [slide["page_number"] for slide in uploaded] == [1, 2]
+    assert [slide["content_md"] for slide in uploaded] == [
+        "PDF page one text.", "PDF page two text."
+    ]
+    assert all(slide["document_id"] == document_id for slide in uploaded)
+    assert all(slide["document_name"] == "uploaded-density.pdf" for slide in uploaded)
+    assert len(by_module) == 12
+    assert [slide["id"] for slide in by_concept] == [3, 4, 11, 12]
+    assert combined == by_concept
+    assert repeated == all_slides
+    assert all(
+        {"document_id", "document_name", "page_number"}.isdisjoint(slide)
+        for slide in all_slides[:10]
+    )
+
+
+def test_persisted_slide_api_keeps_uploaded_pages_after_demo_reset(tmp_path) -> None:
+    with TestClient(create_app(tmp_path / "slide-reset-api.sqlite3")) as client:
+        upload = _upload(client, _pdf(["Persist after reset."]), "persist.pdf")
+        client.post("/api/demo/reset")
+        response = client.get("/api/slides")
+
+    assert upload.status_code == 201
+    uploaded_slides = [slide for slide in response.json() if slide.get("document_id")]
+    assert len(uploaded_slides) == 1
+    assert uploaded_slides[0]["document_id"] == upload.json()["document"]["id"]
+    assert uploaded_slides[0]["content_md"] == "Persist after reset."

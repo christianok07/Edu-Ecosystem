@@ -27,6 +27,9 @@ class CitationResponse(BaseModel):
     slide_number: int
     title: str
     excerpt: str
+    document_name: str | None = None
+    document_id: str | None = None
+    page_number: int | None = None
 
 
 class LearningRecommendation(BaseModel):
@@ -113,3 +116,20 @@ class UploadedSlideResponse(BaseModel):
 class UploadedDocumentResponse(BaseModel):
     document: DocumentMetadataResponse
     slides: list[UploadedSlideResponse]
+
+
+class ReclassifiedDocumentResponse(BaseModel):
+    document_id: str
+    slides: list[UploadedSlideResponse]
+
+
+class SlideResponse(BaseModel):
+    id: int
+    slide_number: int
+    concept_id: str
+    title: str
+    content_md: str
+    key_terms: list[str]
+    document_id: str | None = None
+    document_name: str | None = None
+    page_number: int | None = None

@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.seed_data import SLIDES
 
 
 def test_health_reports_backend_and_active_deterministic_provider(tmp_path) -> None:
@@ -19,6 +20,15 @@ def test_slides_returns_seeded_lecture_content_and_filters_by_concept(tmp_path) 
     assert set(all_slides.json()[0]) == {
         "id", "slide_number", "concept_id", "title", "content_md", "key_terms"
     }
+    for api_slide, seed_slide in zip(all_slides.json(), SLIDES, strict=True):
+        assert api_slide == {
+            "id": seed_slide["id"],
+            "slide_number": seed_slide["slide_number"],
+            "concept_id": seed_slide["concept_id"],
+            "title": seed_slide["title"],
+            "content_md": seed_slide["content_md"],
+            "key_terms": seed_slide["key_terms"],
+        }
     assert filtered.status_code == 200
     assert len(filtered.json()) == 2
     assert all(slide["concept_id"] == "expected_value" for slide in filtered.json())
@@ -27,6 +37,12 @@ def test_slides_returns_seeded_lecture_content_and_filters_by_concept(tmp_path) 
 def test_slides_rejects_unknown_concept_filter(tmp_path) -> None:
     with TestClient(create_app(tmp_path / "api.sqlite3")) as client:
         response = client.get("/api/slides", params={"concept_id": "not-a-concept"})
+    assert response.status_code == 404
+
+
+def test_slides_reject_unknown_module_filter(tmp_path) -> None:
+    with TestClient(create_app(tmp_path / "api.sqlite3")) as client:
+        response = client.get("/api/slides", params={"module_id": "not-a-module"})
     assert response.status_code == 404
 
 

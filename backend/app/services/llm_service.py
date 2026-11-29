@@ -299,6 +299,12 @@ class BridgeExplanationService:
         self.fallback = DeterministicBridgeProvider()
         self._source_by_id = {int(slide["id"]): dict(slide) for slide in source_slides}
 
+    def set_source_slides(self, source_slides: Sequence[Mapping[str, Any]]) -> None:
+        """Replace seed-only sources with the repository's current persisted slides."""
+        slides = tuple(dict(slide) for slide in source_slides)
+        self.retrieval = SlideRetrievalService(slides, self.graph)
+        self._source_by_id = {int(slide["id"]): slide for slide in slides}
+
     @staticmethod
     def _unavailable(learning_recommendations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         return {
@@ -467,15 +473,18 @@ class BridgeExplanationService:
         except Exception:
             explanation = self.fallback.generate(context)
 
-        citations = [
-            {
+        citations = []
+        for slide in verified_slides:
+            citation = {
                 "slide_id": int(slide["slide_id"]),
                 "slide_number": int(slide["slide_number"]),
                 "title": str(slide["title"]),
                 "excerpt": str(slide["excerpt"]),
             }
-            for slide in verified_slides
-        ]
+            for field in ("document_name", "document_id", "page_number"):
+                if slide.get(field) is not None:
+                    citation[field] = slide[field]
+            citations.append(citation)
         return {
             "grounded_status": "grounded",
             "explanation_md": explanation,
@@ -510,6 +519,9 @@ class BridgeExplanationService:
                 slide.get("slide_number") != source.get("slide_number")
                 or slide.get("title") != source.get("title")
                 or not self._excerpt_is_verbatim(slide.get("excerpt"), str(source.get("content_md", "")))
+                or any(slide.get(field) != source.get(field) for field in (
+                    "document_id", "document_name", "page_number"
+                ))
             ):
                 raise ValueError("Retrieved slide reference or excerpt does not match seeded material")
 
@@ -522,6 +534,9 @@ class BridgeExplanationService:
             or slide.get("title") != source.get("title")
             or slide.get("concept_id") != source.get("concept_id")
             or not self._excerpt_is_verbatim(slide.get("excerpt"), str(source.get("content_md", "")))
+            or any(slide.get(field) != source.get(field) for field in (
+                "document_id", "document_name", "page_number"
+            ))
         ):
             raise ValueError("Retrieved material failed source verification")
         return dict(slide)

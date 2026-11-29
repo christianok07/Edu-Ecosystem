@@ -10,7 +10,7 @@ from typing import Any
 
 from app.config import DATABASE_PATH, MASTERY_THRESHOLD
 from app.db import connect, initialize_database
-from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO_USERS, SLIDES
+from app.seed_data import ASSESSMENTS, DEMO_CONFUSION_EVENTS, DEMO_MASTERY, DEMO_USERS
 from app.services.concept_recognition import ConceptRecognizer
 from app.services.graph_service import ConceptGraph, build_concept_graph
 from app.services.llm_service import BridgeExplanationService, StudentKnowledgeContext
@@ -26,10 +26,17 @@ class ConfusionService:
     ) -> None:
         self.database_path = database_path
         self.graph = graph or build_concept_graph()
-        self.bridge = bridge or BridgeExplanationService(graph=self.graph)
-        self._slides_by_id = {int(slide["id"]): slide for slide in SLIDES}
         self.slide_repository = SlideRepository(str(database_path))
+        self.bridge = bridge or BridgeExplanationService(graph=self.graph)
         self.concept_recognizer = ConceptRecognizer(self.graph)
+
+    @property
+    def _slides_by_id(self) -> dict[int, dict[str, Any]]:
+        """Current slide records, including uploads added after app startup."""
+        return {
+            int(slide["id"]): slide
+            for slide in self.slide_repository.get_all_slides()
+        }
 
     def initialize(self) -> None:
         initialize_database(self.database_path)
@@ -91,6 +98,7 @@ class ConfusionService:
                     ),
                 )
         self.slide_repository.seed_demo_content()
+        self.bridge.set_source_slides(self.slide_repository.get_all_slides())
 
     def simulate_confusion(self, count: int = 5) -> dict[str, Any]:
         """Add deterministic simulated confusion events and return the refreshed pulse."""
@@ -175,7 +183,7 @@ class ConfusionService:
             raise KeyError(f"Unknown concept: {topic_concept_id}")
         slide = None
         if slide_id is not None:
-            slide = self._slides_by_id.get(slide_id)
+            slide = self.slide_repository.get_slide(slide_id)
             if slide is None:
                 raise KeyError(f"Unknown slide: {slide_id}")
             if slide["concept_id"] != topic_concept_id:
@@ -198,7 +206,7 @@ class ConfusionService:
             raise KeyError(f"Unknown concept: {topic_concept_id}")
         slide = None
         if slide_id is not None:
-            slide = self._slides_by_id.get(slide_id)
+            slide = self.slide_repository.get_slide(slide_id)
             if slide is None:
                 raise KeyError(f"Unknown slide: {slide_id}")
             if slide["concept_id"] != topic_concept_id:
@@ -366,7 +374,7 @@ class ConfusionService:
         if slide_id is None and concept_id is None:
             raise ValueError("Provide a slide_id or concept_id")
         if slide_id is not None:
-            slide = self._slides_by_id.get(slide_id)
+            slide = self.slide_repository.get_slide(slide_id)
             if slide is None:
                 raise KeyError(f"Unknown slide: {slide_id}")
             slide_concept = str(slide["concept_id"])
@@ -402,6 +410,7 @@ class ConfusionService:
 
         investigated_concept = diagnosis["investigated_concept_id"]
         recommendations = self._learning_recommendations(diagnosis)
+        self.bridge.set_source_slides(self.slide_repository.get_all_slides())
         intervention = self.bridge.explain(
             student_id=user_id,
             target_concept_id=investigated_concept,

@@ -86,12 +86,13 @@ def test_highlighted_mastered_prerequisite_falls_back_to_topic_diagnosis(tmp_pat
 
 def test_non_ancestor_mentioned_on_slide_is_investigated_without_false_prerequisite_claim(tmp_path) -> None:
     app = create_app(tmp_path / "highlight.sqlite3")
-    confusion = app.state.confusion_service
     # Model a curriculum slide that refers to CDF without changing the canonical graph.
-    confusion._slides_by_id[9]["content_md"] += "\nThe CDF is mentioned for comparison."
-    confusion._slides_by_id[9]["key_terms"].append("CDF")
-
     with TestClient(app) as client:
+        with connect(app.state.confusion_service.database_path) as connection:
+            connection.execute(
+                "UPDATE slides SET content_md = content_md || ?, key_terms_json = ? WHERE id = ?",
+                ("\nThe CDF is mentioned for comparison.", '["CDF"]', 9),
+            )
         response = client.post("/api/confusion", json={
             "user_id": "alex", "slide_id": 9, "highlighted_term": "CDF"
         })

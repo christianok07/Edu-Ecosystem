@@ -184,7 +184,9 @@ export function AITutorPanel({
                           className="text-xs font-semibold text-emerald-900 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-700"
                           to={`/slides/${citation.slide_id}`}
                         >
-                          Slide {citation.slide_number}: {citation.title}
+                          {citation.document_name && citation.page_number != null
+                            ? `${citation.document_name} · PDF page ${citation.page_number}`
+                            : `Slide ${citation.slide_number}: ${citation.title}`}
                         </Link>
                         <p className="mt-1.5 whitespace-pre-line text-xs leading-5 text-slate-700">{citation.excerpt}</p>
                       </li>

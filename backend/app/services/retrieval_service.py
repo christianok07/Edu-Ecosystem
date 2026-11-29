@@ -1,4 +1,4 @@
-"""Deterministic, graph-scoped retrieval over seeded lecture slides."""
+"""Deterministic, graph-scoped retrieval over persisted lecture slides."""
 
 from __future__ import annotations
 
@@ -181,6 +181,9 @@ class SlideRetrievalService:
                 "excerpt": excerpt,
                 "content_md": slide["content_md"],
             }
+            for field in ("document_id", "document_name", "page_number"):
+                if slide.get(field) is not None:
+                    result[field] = slide[field]
             ranked.append((rank, result, excerpt_lines))
 
         ranked.sort(key=lambda item: (
